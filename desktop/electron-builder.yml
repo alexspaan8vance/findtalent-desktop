@@ -62,6 +62,10 @@ mac:
     - dmg
     - zip
   category: public.app-category.business
+  # Ad-hoc signature ("-"): no Apple cert needed, but the bundle (incl. the
+  # payload afterPack copies in) gets a valid seal. Without it Apple Silicon
+  # reports a downloaded build as "damaged" instead of "unidentified developer".
+  identity: "-"
   # icon: desktop/build/icon.icns
 dmg:
   writeUpdateInfo: false

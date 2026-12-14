@@ -26,7 +26,18 @@ function copy(src, dest) {
 exports.default = async function afterPack(context) {
   const projectRoot = path.resolve(__dirname, '..');
   const appOut = context.appOutDir; // e.g. dist-desktop/win-unpacked
-  const appRoot = path.join(appOut, 'resources', 'app');
+  // Must match process.resourcesPath at runtime (desktop/main.js APP_ROOT).
+  // Windows/Linux: <appOutDir>/resources. macOS: inside the bundle,
+  // <appOutDir>/<Product>.app/Contents/Resources — writing next to the .app
+  // (as v0.1.5/0.1.6 did) leaves the payload OUT of the shipped app, so the
+  // server never starts on a Mac.
+  const resourcesDir = context.electronPlatformName === 'darwin'
+    ? path.join(appOut, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
+    : path.join(appOut, 'resources');
+  if (!fs.existsSync(resourcesDir)) {
+    throw new Error(`[after-pack] resources dir not found: ${resourcesDir}`);
+  }
+  const appRoot = path.join(resourcesDir, 'app');
 
   const items = [
     ['.next/standalone', '.next/standalone'], // includes its node_modules (prisma runtime)
@@ -39,6 +50,10 @@ exports.default = async function afterPack(context) {
     ['desktop/preload.js', 'desktop/preload.js'],
     ['node_modules/prisma', 'node_modules/prisma'],
     ['node_modules/@prisma/engines', 'node_modules/@prisma/engines'],
+    // scripts/desktop-bootstrap.js hashes the first-run password with bcryptjs
+    // (pure JS, no deps); Next bundles it into server chunks, so it is not in
+    // the standalone node_modules.
+    ['node_modules/bcryptjs', 'node_modules/bcryptjs'],
   ];
   for (const [from, to] of items) {
     copy(path.join(projectRoot, from), path.join(appRoot, to));
@@ -49,6 +64,8 @@ exports.default = async function afterPack(context) {
     path.join(appRoot, '.next/standalone/server.js'),
     path.join(appRoot, '.next/standalone/node_modules/@prisma/client'),
     path.join(appRoot, 'desktop/template.db'),
+    path.join(appRoot, 'scripts/desktop-bootstrap.js'),
+    path.join(appRoot, 'node_modules/bcryptjs'),
   ];
   const missing = mustExist.filter((p) => !fs.existsSync(p));
   if (missing.length) {
@@ -62,5 +79,5 @@ exports.default = async function afterPack(context) {
   if (!hasEngine) {
     throw new Error(`[after-pack] no prisma query engine in ${engineDir}`);
   }
-  console.log('[after-pack] app payload assembled OK');
+  console.log(`[after-pack] app payload assembled OK in ${appRoot}`);
 };

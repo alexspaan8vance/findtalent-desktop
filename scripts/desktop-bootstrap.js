@@ -14,9 +14,26 @@
  */
 
 const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
-const bcrypt = require('bcryptjs');
-const { PrismaClient } = require('@prisma/client');
+const { createRequire } = require('node:module');
+
+// In the packaged app this script lives in resources/app/scripts, but the
+// runtime deps live elsewhere: @prisma/client (+ its generated engine) in the
+// Next standalone bundle (= our cwd, see desktop/main.js), bcryptjs in
+// resources/app/node_modules (copied by after-pack). Plain require() resolves
+// from THIS file's folder and found neither, so the first-run admin was never
+// created. Try the standalone bundle first, then the normal lookup (dev).
+const fromStandalone = createRequire(path.join(process.cwd(), 'server.js'));
+function load(name) {
+  try {
+    return fromStandalone(name);
+  } catch {
+    return require(name);
+  }
+}
+const bcrypt = load('bcryptjs');
+const { PrismaClient } = load('@prisma/client');
 
 const ADMIN_EMAIL = process.env.FT_ADMIN_EMAIL || 'admin@findtalent.local';
 const OUT_FILE = process.env.FT_FIRST_RUN_FILE || null;

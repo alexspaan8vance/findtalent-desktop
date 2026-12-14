@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   mac-arm64:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       # Build-time dummies only (same idea as release.yml); never real values.

@@ -69,14 +69,24 @@ jobs:
             "$BIN" "$R/node_modules/prisma/build/index.js" migrate deploy --schema "$R/prisma/schema.prisma"
           (cd "$R/.next/standalone" && FT_FIRST_RUN_FILE="$W/first.txt" "$BIN" "$R/scripts/desktop-bootstrap.js")
           test -s "$W/first.txt" && echo "first-run login file written"
-          (cd "$R/.next/standalone" && "$BIN" "$R/.next/standalone/server.js" > "$W/server.log" 2>&1 &)
+          cd "$R/.next/standalone"
+          "$BIN" "$R/.next/standalone/server.js" > "$W/server.log" 2>&1 &
+          SPID=$!
+          cd - >/dev/null
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3477/api/health >/dev/null 2>&1 && break; sleep 1; done
           H=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3477/api/health)
           L=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3477/login)
           echo "health=$H login=$L"; tail -n 20 "$W/server.log"
-          pkill -f "standalone/server.js" || true
+          kill "$SPID"; sleep 2
+          if lsof -nP -iTCP:3477 -sTCP:LISTEN >/dev/null 2>&1; then echo "port 3477 still in use"; exit 1; fi
           [ "$H" = 200 ] && [ "$L" = 200 ]
-      - name: B — GUI launch (first run + second run)
+      - name: Install Playwright chromium (for the match-flow smoke)
+        run: npx playwright install chromium
+      - name: B — real .app GUI launch + match flow against 8vance mock + restart
+        # Proves on the packaged app: (1) the .app starts, (2) its bundled server
+        # runs from inside the .app, (3) first-run admin + login work, (4) a
+        # project match returns candidates (mock that follows the 8vance
+        # contract; no secrets, no real 8vance), (5) data survives an app restart.
         shell: bash
         run: |
           set -uo pipefail
@@ -84,37 +94,64 @@ jobs:
           APP="$PWD/dist-desktop/mac-arm64/FindTalent.app"
           BIN="$APP/Contents/MacOS/FindTalent"
           UD="$HOME/Library/Application Support/FindTalent"
+          OUT="$PWD/smoke-out"; mkdir -p "$OUT"
           rm -rf "$UD"
-          export ELECTRON_ENABLE_LOGGING=1
-          launch() {
-            local run="$1" ok=0
-            "$BIN" > "app-$run.log" 2>&1 &
-            local pid=$!
-            for i in $(seq 1 60); do
-              for port in $(lsof -nP -a -iTCP -sTCP:LISTEN -c node -c FindTalent 2>/dev/null | awk 'NR>1{n=split($9,a,":");print a[n]}' | sort -u); do
-                if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
-                  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/login")
-                  echo "run $run: health ok on port $port, /login=$code"
-                  [ "$code" = 200 ] && ok=1
-                  break 2
-                fi
-              done
+          PORT=4010 node desktop/smoke/mock-8vance.mjs > "$OUT/mock-8vance.log" 2>&1 &
+          MOCK=$!
+          export FT_MOCK_URL=http://127.0.0.1:4010/public/v1 FT_SMOKE_STATE_FILE="$OUT/state.json"
+
+          descendants() { local p=$1; for c in $(pgrep -P "$p"); do echo "$c"; descendants "$c"; done; }
+          APPPID=""; APPPORT=""
+          start_app() {
+            local run="$1"
+            "$BIN" > "$OUT/app-$run.log" 2>&1 &
+            APPPID=$!; APPPORT=""
+            for i in $(seq 1 90); do
+              kids=$(descendants "$APPPID" | paste -sd, -)
+              if [ -n "$kids" ]; then
+                for port in $(lsof -nP -a -p "$kids" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1{n=split($9,a,":");print a[n]}' | sort -u); do
+                  if curl -fsS -m 2 "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then APPPORT=$port; break 2; fi
+                done
+              fi
               sleep 2
             done
-            echo "--- processes"; ps -axo pid,ppid,command | grep -i "[F]indTalent" | cut -c1-200
-            echo "--- userData"; ls -la "$UD" 2>&1
-            pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; sleep 3
-            pkill -f "FindTalent.app/Contents" 2>/dev/null
-            echo "--- app-$run.log (tail)"; tail -n 60 "app-$run.log" | grep -v -i password
-            [ "$ok" = 1 ]
+            echo "--- run $run: app pid=$APPPID server port=${APPPORT:-none}"
+            ps -axo pid,ppid,command | grep -i "[F]indTalent" | cut -c1-160
+            ls -la "$UD" 2>&1
+            [ -n "$APPPORT" ] || { echo "run $run: no healthy server under the .app process"; tail -n 60 "$OUT/app-$run.log" | grep -v -i password; return 1; }
+            local srv; srv=$(descendants "$APPPID" | xargs -I{} ps -o command= -p {} | grep -c "Contents/Resources/app/.next/standalone/server.js")
+            [ "$srv" -ge 1 ] || { echo "run $run: server is not the one inside the .app"; return 1; }
+            code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$APPPORT/login")
+            echo "run $run: health ok, /login=$code, server runs from inside FindTalent.app"
+            [ "$code" = 200 ]
           }
-          launch 1 || { echo "GUI run 1 failed"; exit 1; }
-          launch 2 || { echo "GUI run 2 (existing DB) failed"; exit 1; }
-          echo "GUI smoke ok"
+          stop_app() {
+            local kids; kids=$(descendants "$APPPID")
+            kill -TERM "$APPPID" 2>/dev/null; sleep 4
+            for k in $kids; do kill "$k" 2>/dev/null; done
+            kill -9 "$APPPID" 2>/dev/null; sleep 1
+          }
+
+          start_app 1 || exit 1
+          test -f "$UD/findtalent.db" && test -f "$UD/config.json" && test -f "$UD/FIRST-RUN-LOGIN.txt" || { echo "userData not initialised"; exit 1; }
+          export FT_ADMIN_EMAIL="$(sed -n 's/^Email: *//p' "$UD/FIRST-RUN-LOGIN.txt")"
+          export FT_ADMIN_PASSWORD="$(sed -n 's/^Password: *//p' "$UD/FIRST-RUN-LOGIN.txt")"
+          echo "::add-mask::$FT_ADMIN_PASSWORD"
+          export FT_BASE_URL="http://127.0.0.1:$APPPORT"
+          FT_SMOKE_OUT="$OUT/phase1" npx playwright test -c desktop/smoke/playwright.config.mjs --grep @phase1 || { stop_app; exit 1; }
+          DB_BEFORE=$(stat -f %z "$UD/findtalent.db")
+          stop_app
+          echo "--- app restarted (same userData, db size before: $DB_BEFORE)"
+          start_app 2 || exit 1
+          export FT_BASE_URL="http://127.0.0.1:$APPPORT"
+          FT_SMOKE_OUT="$OUT/phase2" npx playwright test -c desktop/smoke/playwright.config.mjs --grep @phase2 || { stop_app; exit 1; }
+          stop_app; kill "$MOCK" 2>/dev/null
+          grep -c "UNHANDLED" "$OUT/mock-8vance.log" && { echo "mock saw unhandled routes"; exit 1; }
+          echo "SMOKE OK: start, server-in-app, first-run+login, match via mock, persistence after restart"
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
         with:
           name: desktop-smoke-logs
-          path: app-*.log
+          path: smoke-out/
           retention-days: 7

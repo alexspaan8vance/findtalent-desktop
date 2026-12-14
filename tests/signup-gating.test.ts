@@ -133,6 +133,12 @@ describe('signup policy (pure helpers)', () => {
     expect(getSignupPolicy({} as NodeJS.ProcessEnv).mode).toBe('open');
   });
 
+  it('wildcard "*" → open in EVERY env, incl. production (multi-company signup)', () => {
+    expect(getSignupPolicy({ NODE_ENV: 'production', SIGNUP_ALLOWED_DOMAINS: '*' } as NodeJS.ProcessEnv).mode).toBe('open');
+    // Tolerated alongside other entries / whitespace.
+    expect(getSignupPolicy({ NODE_ENV: 'production', SIGNUP_ALLOWED_DOMAINS: '8vance.com, *' } as NodeJS.ProcessEnv).mode).toBe('open');
+  });
+
   it('set → domains mode in EVERY env (also production)', () => {
     const prod = getSignupPolicy({
       NODE_ENV: 'production',

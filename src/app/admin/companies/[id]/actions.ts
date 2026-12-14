@@ -135,15 +135,21 @@ export async function updateTenantCredsAction(
  */
 export async function setDefaultCandidatePool(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const parsed = defaultPoolSchema.parse({ id: formData.get('id') });
+  // safeParse (not parse) so a malformed id no-ops instead of throwing to the
+  // Next error boundary. This action is consumed by a plain server-component
+  // <form action>, which requires a void return, so there is no result channel
+  // to render — the guard simply prevents the crash.
+  const parsed = defaultPoolSchema.safeParse({ id: formData.get('id') });
+  if (!parsed.success) return;
+  const { id } = parsed.data;
 
   await prisma.$transaction([
     prisma.tenant.updateMany({
-      where: { id: { not: parsed.id }, isDefaultCandidatePool: true },
+      where: { id: { not: id }, isDefaultCandidatePool: true },
       data: { isDefaultCandidatePool: false },
     }),
     prisma.tenant.update({
-      where: { id: parsed.id },
+      where: { id },
       data: { isDefaultCandidatePool: true },
     }),
     prisma.adminAuditLog.create({
@@ -151,14 +157,14 @@ export async function setDefaultCandidatePool(formData: FormData): Promise<void>
         adminUserId: admin.id,
         action: 'tenant.setDefaultCandidatePool',
         targetType: 'Tenant',
-        targetId: parsed.id,
+        targetId: id,
         payloadJson: { isDefaultCandidatePool: true },
       },
     }),
   ]);
 
   revalidatePath('/admin/companies');
-  revalidatePath(`/admin/companies/${parsed.id}`);
+  revalidatePath(`/admin/companies/${id}`);
 }
 
 /**
@@ -169,10 +175,14 @@ export async function setDefaultCandidatePool(formData: FormData): Promise<void>
  */
 export async function updateTenantTalentScopeAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const parsed = talentScopeSchema.parse({
+  // safeParse → no-op on bad input (plain <form action>, void return, no result
+  // channel) rather than throwing to the error boundary.
+  const result = talentScopeSchema.safeParse({
     id: formData.get('id'),
     talentScope: formData.get('talentScope'),
   });
+  if (!result.success) return;
+  const parsed = result.data;
 
   await prisma.tenant.update({
     where: { id: parsed.id },
@@ -195,10 +205,13 @@ export async function updateTenantTalentScopeAction(formData: FormData): Promise
 /** Update a pool's default wizard search language. */
 export async function updateTenantLocaleAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const parsed = schema.parse({
+  // safeParse → no-op on bad input instead of throwing (plain <form action>).
+  const result = schema.safeParse({
     id: formData.get('id'),
     defaultLocale: formData.get('defaultLocale'),
   });
+  if (!result.success) return;
+  const parsed = result.data;
 
   await prisma.tenant.update({
     where: { id: parsed.id },

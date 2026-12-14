@@ -23,16 +23,20 @@ import { useLocale, useTranslations } from 'next-intl';
 import { ScoreRing } from '@/components/score-ring';
 import type { AgencyReason } from '@/lib/match/staffing';
 import dynamic from 'next/dynamic';
-import { bucketRank } from '@/lib/travel/bucketize';
 import { haversineKm } from '@/lib/travel/haversine';
+import { matchesQuery, passesMinScore, passesTravel } from '@/lib/match/filter-rows';
 import type { TravelMode } from '@/lib/travel/haversine';
 import { smoothScoreFromRaw } from '@/lib/candidate/score-smoothing';
 
 // Leaflet touches `window` → client-only, dynamic-imported with SSR disabled
 // (this file is already a Client Component).
 const JobsMap = dynamic(() => import('./jobs-map'), { ssr: false });
-import type { TravelBucket, TravelBuckets } from '@/lib/anonymize/types';
+import type { TravelBucket } from '@/lib/anonymize/types';
 
+import type { JobRow } from './match-types';
+import { seedContractSelection, seedRemoteOnly } from './match-filters-seed';
+import { useMatchFilters, SMOOTHED_SCORE_MAX } from './use-match-filters';
+import type { SortKey, PublishedKey } from './use-match-filters';
 import {
   getJobGapAction,
   rematchAction,
@@ -40,6 +44,11 @@ import {
   type RematchResult,
 } from './actions';
 import { DetailLine, GapRow, GapSkills } from './job-gap';
+
+// Re-exported so existing tests + callers that import them from this module keep
+// working after the extraction into sibling files.
+export { seedContractSelection, seedRemoteOnly };
+export type { JobRow };
 
 /** Selectable max-time buckets for the travel-time facet, ascending. */
 const TRAVEL_MAX_BUCKETS: readonly NonNullable<TravelBucket>[] = [
@@ -74,41 +83,8 @@ const TRAVEL_MODE_EMOJI: Record<TravelMode, string> = {
   ov: '🚆',
 };
 
-export interface JobRow {
-  id: string;
-  eightvanceJobId: number;
-  score: number;
-  /**
-   * Whether `score` is trustworthy to show as a %. False for cross-company jobs
-   * whose `/match/job/` score is a degenerate 1 (fake 100%) — the UI hides the %
-   * and the real score appears on detail-open via `/match/specific/`.
-   */
-  scoreReliable: boolean;
-  title: string;
-  employerName: string | null;
-  source: string | null;
-  contractType: string | null;
-  locationCity: string | null;
-  locationLabel: string | null;
-  remote: boolean | null;
-  publishedAt: string | null;
-  /** Coarse travel-time buckets (labels only) from the candidate's origin. */
-  travel?: TravelBuckets;
-  /** Job coordinates for the map (enriched top-N only; null otherwise). */
-  lat?: number | null;
-  lng?: number | null;
-  /** Salary + working-hours range from /extended/ (salary often null on feeds). */
-  salaryLow?: number | null;
-  salaryHigh?: number | null;
-  hoursMin?: number | null;
-  hoursMax?: number | null;
-  isStaffingAgency: boolean;
-  agencyScore: number;
-  isOwnPool: boolean;
-  agencyReasons: AgencyReason[];
-}
-
-type OriginKey = 'all' | 'ownpool' | 'open';
+// JobRow, OriginKey/SortKey/PublishedKey and the seed helpers now live in the
+// sibling match-types / match-filters-seed / use-match-filters modules.
 
 // Mirrors the ProjectStatus enum (CandidateMatchRun.status reuses it). CLOSED
 // only ever applies to employer Projects, never a candidate match run, but the
@@ -160,10 +136,6 @@ interface Props {
   } | null;
 }
 
-type SortKey = 'score' | 'newest';
-
-type PublishedKey = 'all' | '7d' | '30d';
-
 /**
  * Prettify a raw feed city string for display. Job-feed locations arrive in
  * inconsistent casing (e.g. "FARMSUM", "USQUERT", "'S-HERTOGENBOSCH"); title-case
@@ -207,50 +179,6 @@ function titleCaseCity(raw: string): string {
   return raw
     .toLowerCase()
     .replace(/(^|[\s'\-/])([a-zà-ÿ])/g, (_, sep, ch) => sep + ch.toUpperCase());
-}
-
-/**
- * Seed the contract-type filter from the candidate's captured preference,
- * keeping ONLY values that actually occur on the loaded rows (case-insensitive,
- * mapped to the row's exact casing so `Set.has(row.contractType)` matches and
- * the facet chip renders as selected).
- *
- * WHY: preferences store wizard vocabulary SLUGS ('permanent', 'temporary',
- * 'uitzend', 'interim') while rows carry raw feed strings ('Vast', …) — and the
- * contract facet only renders row-derived values. Seeding the raw slugs used to
- * create an INVISIBLE, un-clearable active filter that zeroed the entire list:
- * every row fails a contract filter it can never match (including rows with no
- * contract data at all, which any non-empty contract selection drops).
- */
-export function seedContractSelection(
-  prefContracts: readonly string[] | null | undefined,
-  rows: ReadonlyArray<Pick<JobRow, 'contractType'>>,
-): Set<string> {
-  const out = new Set<string>();
-  if (!prefContracts || prefContracts.length === 0) return out;
-  const byLower = new Map<string, string>();
-  for (const r of rows) {
-    if (r.contractType) byLower.set(r.contractType.toLowerCase(), r.contractType);
-  }
-  for (const p of prefContracts) {
-    const hit = byLower.get(p.toLowerCase());
-    if (hit !== undefined) out.add(hit);
-  }
-  return out;
-}
-
-/**
- * Seed the remote-only toggle from the captured work-mode preference — but only
- * when at least one loaded row is actually remote. The checkbox itself only
- * renders when a remote row exists (`hasRemote`), so seeding true without one
- * used to activate a HIDDEN filter that dropped every row (`remote !== true`)
- * with no way to see or clear it.
- */
-export function seedRemoteOnly(
-  workMode: string | null | undefined,
-  rows: ReadonlyArray<Pick<JobRow, 'remote'>>,
-): boolean {
-  return workMode === 'remote' && rows.some((r) => r.remote === true);
 }
 
 /**
@@ -391,50 +319,49 @@ export function MatchClient({
   >([]);
   const [cityGeoOpen, setCityGeoOpen] = useState(false);
 
-  // Headline toggle: hide staffing agencies (ON by default).
-  const [hideAgencies, setHideAgencies] = useState(true);
+  // All pure client-side narrowing controls live in the useMatchFilters hook
+  // (same defaults/seeds/setters as before) — see ./use-match-filters.
+  const {
+    hideAgencies,
+    setHideAgencies,
+    query,
+    setQuery,
+    selectedSources,
+    setSelectedSources,
+    selectedContracts,
+    setSelectedContracts,
+    selectedCities,
+    setSelectedCities,
+    minScore,
+    setMinScore,
+    sort,
+    setSort,
+    origin,
+    setOrigin,
+    remoteOnly,
+    setRemoteOnly,
+    published,
+    setPublished,
+    travelMode,
+    setTravelMode,
+    travelMax,
+    setTravelMax,
+    travelIncludeUnknown,
+    setTravelIncludeUnknown,
+    maxDistanceKm,
+    setMaxDistanceKm,
+    fitHoursOnly,
+    setFitHoursOnly,
+    fitSalaryOnly,
+    setFitSalaryOnly,
+    showAllFilters,
+  } = useMatchFilters({ rows, preferences, defaultTravelMax });
 
-  // Filters.
-  const [query, setQuery] = useState('');
-  const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set());
-  // Seed the contract filter from the candidate's captured preference so the
-  // recruiter's tacit input drives the view instead of being re-entered.
-  // INTERSECTED with the loaded rows' values (seedContractSelection) so the
-  // seed can never become an invisible, un-clearable filter that zeroes the
-  // list — the facet only renders row-derived chips.
-  const [selectedContracts, setSelectedContracts] = useState<Set<string>>(
-    () => seedContractSelection(preferences?.contractTypes, rows),
-  );
-  const [minScore, setMinScore] = useState(0);
-  const [sort, setSort] = useState<SortKey>('score');
-  const [origin, setOrigin] = useState<OriginKey>('all');
-  // Remote preset only engages when a remote row exists — otherwise the
-  // checkbox that clears it never renders (seedRemoteOnly).
-  const [remoteOnly, setRemoteOnly] = useState(() =>
-    seedRemoteOnly(preferences?.workMode, rows),
-  );
-  const [published, setPublished] = useState<PublishedKey>('all');
-  // The city filter starts EMPTY. Auto-seeding it to the candidate's home city
-  // silently hid every job in another city ("42 found, 0 shown") — the home city
-  // is one quick-suggestion chip the recruiter can click, not a default filter.
-  const [selectedCities, setSelectedCities] = useState<Set<string>>(new Set());
-  // Type-to-filter the (long) city list instead of scanning checkboxes.
+  // Type-to-filter the (long) city list instead of scanning checkboxes. Drives
+  // the geocode RE-MATCH flow, not the client-side narrow → stays local.
   const [cityQuery, setCityQuery] = useState('');
-  // Travel-time filter starts OFF. The education default (car ≤60 / bike ≤15) is
-  // offered as a one-click SUGGESTION (see the preset control) rather than an
-  // active filter on first paint — a silent "Bike ≤15 min" default hid the whole
-  // list. `travelMax` still seeds from education so applying the preset is right.
-  const [travelMode, setTravelMode] = useState<TravelMode | null>(null);
-  const [travelMax, setTravelMax] = useState<NonNullable<TravelBucket>>(
-    (defaultTravelMax ?? 'lt30') as NonNullable<TravelBucket>,
-  );
-  const [travelIncludeUnknown, setTravelIncludeUnknown] = useState(true);
   // Toggle the map view (job markers + origin + travel-radius ring).
   const [showMap, setShowMap] = useState(false);
-  // Fit-to-preference filters: only jobs that fit the candidate's captured hours
-  // / salary ask (jobs without the data are kept — can't judge them).
-  const [fitHoursOnly, setFitHoursOnly] = useState(false);
-  const [fitSalaryOnly, setFitSalaryOnly] = useState(false);
   const prefHours = preferences?.hoursPerWeek;
   const prefSalary = preferences?.salary;
   const canFitHours =
@@ -530,9 +457,6 @@ export function MatchClient({
     });
   }
 
-  // Straight-line distance (km) filter from the candidate's home — only usable
-  // when we have an origin + jobs with coords. 0 = off.
-  const [maxDistanceKm, setMaxDistanceKm] = useState(0);
   // Distance + map are anchored to the centre the match RAN around (relocation
   // city / region / home) — not the candidate's home — so a relocation view is
   // self-consistent. Falls back to the home coords the page passes.
@@ -584,7 +508,6 @@ export function MatchClient({
   }, [published, nowIso]);
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
     const out = rows.filter((r) => {
       if (hideAgencies && r.isStaffingAgency) return false;
       if (origin === 'ownpool' && !r.isOwnPool) return false;
@@ -606,7 +529,7 @@ export function MatchClient({
         !(r.contractType && selectedContracts.has(r.contractType))
       )
         return false;
-      if (toPercent(r.score) < minScore) return false;
+      if (!passesMinScore(toPercent(r.score), minScore)) return false;
       // Fit-to-preference: drop only rows we can JUDGE and that DON'T fit; rows
       // without the data are kept (unknown, not a mismatch).
       if (fitHoursOnly && hoursFit(r, prefHours) === false) return false;
@@ -620,21 +543,12 @@ export function MatchClient({
         );
         if (km > maxDistanceKm) return false;
       }
-      // Travel time (+ include-unknown). Keep a row iff its bucket for the
-      // selected mode is at or below the max; null/undefined buckets are kept
-      // only when include-unknown is on (mirrors the shortlist filter).
-      if (travelMode !== null) {
-        const bucket = r.travel?.[travelMode] ?? null;
-        if (bucket == null) {
-          if (!travelIncludeUnknown) return false;
-        } else if (bucketRank(bucket) > bucketRank(travelMax)) {
-          return false;
-        }
+      // Travel time (+ include-unknown), min-score and free-text search are the
+      // dimensions shared with the shortlist grid — see lib/match/filter-rows.
+      if (!passesTravel(r.travel, travelMode, travelMax, travelIncludeUnknown)) {
+        return false;
       }
-      if (q) {
-        const hay = `${r.title} ${r.employerName ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (!matchesQuery(`${r.title} ${r.employerName ?? ''}`, query)) return false;
       return true;
     });
     // Rows already arrive reliable-first then score-desc. For "newest" we keep
@@ -735,28 +649,6 @@ export function MatchClient({
     activeFilterLabels.push(
       `${t('travelLabel')}: ${modeLabel} ${t(travelBucketKey(travelMax)!)}`,
     );
-  }
-
-  /**
-   * One-click "toon alles": clear EVERY client-side narrowing, including the
-   * default agency-hide and the education travel preset — the escape hatch the
-   * filtered-to-zero empty state offers so the loaded rows are always reachable.
-   */
-  function showAllFilters(): void {
-    setHideAgencies(false);
-    setQuery('');
-    setSelectedSources(new Set());
-    setSelectedContracts(new Set());
-    setSelectedCities(new Set());
-    setMinScore(0);
-    setOrigin('all');
-    setRemoteOnly(false);
-    setPublished('all');
-    setTravelMode(null);
-    setTravelIncludeUnknown(true);
-    setMaxDistanceKm(0);
-    setFitHoursOnly(false);
-    setFitSalaryOnly(false);
   }
 
   // Honest per-source split: own-pool/ecosystem sources are never
@@ -1250,7 +1142,10 @@ export function MatchClient({
                 <input
                   type="range"
                   min={0}
-                  max={100}
+                  // Cap at the smoothed ceiling (raw 100% smooths to 92). The
+                  // filter compares against the smoothed % (toPercent), so a max
+                  // of 100 would let 93–100 hide EVERY row, perfect matches too.
+                  max={SMOOTHED_SCORE_MAX}
                   step={5}
                   value={minScore}
                   onChange={(e) => setMinScore(Number(e.target.value))}

@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { getOrCreateUserOrg } from '@/lib/org';
 import { z } from 'zod';
 
 import { prisma } from '@/lib/db';
@@ -39,11 +40,18 @@ const refundSchema = z.object({
  */
 export async function adjustCreditsAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const { userId, amount, note } = grantSchema.parse({
+  const parsed = grantSchema.safeParse({
     userId: formData.get('userId'),
     amount: formData.get('amount'),
     note: formData.get('note') ?? undefined,
   });
+  // Invalid input is a user-correctable condition, not an exception. safeParse +
+  // a friendly UserActionError keeps the CreditOps wrapper's catch channel
+  // working while avoiding a raw ZodError leaking to the admin.
+  if (!parsed.success) {
+    throw new UserActionError('Enter a non-zero whole number of credits.');
+  }
+  const { userId, amount, note } = parsed.data;
 
   const target = await prisma.user.findUnique({
     where: { id: userId },
@@ -51,28 +59,31 @@ export async function adjustCreditsAction(formData: FormData): Promise<void> {
   });
   if (!target) throw new UserActionError('User not found.');
 
+  // Het saldo hangt aan de organisatie van deze gebruiker; de admin corrigeert
+  // dus het teamsaldo, ook al selecteert hij een persoon.
+  const organizationId = await getOrCreateUserOrg(userId);
   const refId = `admin:${admin.id}`;
 
   if (amount > 0) {
-    await grantCredits(userId, amount, refId, 'ADMIN_ADJUST', 'subscription');
+    await grantCredits(organizationId, amount, refId, 'ADMIN_ADJUST', 'subscription');
   } else {
     // Negative adjustment: conditional decrement so we never go below 0, then
     // record the ACTUAL amount removed in the ledger.
     const want = Math.abs(amount);
     await prisma.$transaction(async (tx) => {
-      const u = await tx.user.findUnique({
-        where: { id: userId },
+      const org = await tx.organization.findUnique({
+        where: { id: organizationId },
         select: { creditsBalance: true },
       });
-      if (!u) throw new UserActionError('User not found.');
-      const removed = Math.min(want, u.creditsBalance);
+      if (!org) throw new UserActionError('Organization not found.');
+      const removed = Math.min(want, org.creditsBalance);
       if (removed > 0) {
-        await tx.user.update({
-          where: { id: userId },
+        await tx.organization.update({
+          where: { id: organizationId },
           data: { creditsBalance: { decrement: removed } },
         });
         await tx.creditTransaction.create({
-          data: { userId, delta: -removed, reason: 'ADMIN_ADJUST', refId },
+          data: { organizationId, userId, delta: -removed, reason: 'ADMIN_ADJUST', refId },
         });
       }
     });
@@ -97,12 +108,16 @@ export async function adjustCreditsAction(formData: FormData): Promise<void> {
  */
 export async function refundCreditsAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const { userId, amount, note, sessionId } = refundSchema.parse({
+  const parsed = refundSchema.safeParse({
     userId: formData.get('userId'),
     amount: formData.get('amount'),
     note: formData.get('note') ?? undefined,
     sessionId: formData.get('sessionId') ?? undefined,
   });
+  if (!parsed.success) {
+    throw new UserActionError('Enter a positive whole number of credits to refund.');
+  }
+  const { userId, amount, note, sessionId } = parsed.data;
 
   const target = await prisma.user.findUnique({
     where: { id: userId },

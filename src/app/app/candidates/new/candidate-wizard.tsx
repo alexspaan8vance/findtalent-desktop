@@ -64,6 +64,11 @@ export function CandidateWizard() {
 
   const [step, setStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // Per-field validation errors returned by createCandidateAction (keyed by the
+  // zod field path, e.g. "name", "email", "skills", "consent"). Surfaced so a
+  // rejected submit points at the offending field instead of only a generic
+  // "error_invalid" banner.
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string> | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
 
   // Step 0
@@ -264,6 +269,26 @@ export function CandidateWizard() {
   const uploadCv = useCallback(
     async (file: File) => {
       if (!tenantId) return;
+      // Client-side pre-check mirroring the /parse-cv route (MAX_BYTES 5MB and its
+      // accepted PDF/Word/RTF/txt types) so an oversize or wrong-type file shows
+      // the inline error immediately WITHOUT a wasted network round-trip.
+      const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+      const acceptedMime = new Set([
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/msword',
+        'application/rtf',
+        'text/rtf',
+        'text/plain',
+      ]);
+      const nameOk = /\.(pdf|docx?|rtf|txt)$/.test(file.name.toLowerCase());
+      const typeOk = nameOk || acceptedMime.has((file.type || '').toLowerCase());
+      if (file.size > MAX_UPLOAD_BYTES || file.size === 0 || !typeOk) {
+        setCvUploadName(null);
+        setCvUploadOcr(false);
+        setCvUploadError(t('cvUploadError'));
+        return;
+      }
       // Fresh upload: always allow re-extraction even if the new file's text is
       // byte-identical to the previous upload's. Without this, the cvText
       // auto-extract effect's content-keyed guard would skip, leaving the
@@ -676,6 +701,7 @@ export function CandidateWizard() {
 
   function submit() {
     setError(null);
+    setFieldErrors(null);
     setWarning(null);
     const input = buildOnboardingInput({
       name,
@@ -711,6 +737,13 @@ export function CandidateWizard() {
       });
       if (!res.ok) {
         setError(t(`error_${res.reason}`));
+        // Surface per-field validation errors (invalid submits) so the recruiter
+        // can see WHICH field was rejected, not just the generic banner.
+        setFieldErrors(
+          res.fieldErrors && Object.keys(res.fieldErrors).length > 0
+            ? res.fieldErrors
+            : null,
+        );
         return;
       }
       if (res.warning) {
@@ -1088,6 +1121,15 @@ export function CandidateWizard() {
       {error ? (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
+          {fieldErrors ? (
+            <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-red-600">
+              {Object.entries(fieldErrors).map(([field, message]) => (
+                <li key={field}>
+                  <span className="font-medium">{field}</span>: {message}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
       {warning ? (

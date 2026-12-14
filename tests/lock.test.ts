@@ -7,6 +7,7 @@
 import { describe, it, expect, afterAll, beforeEach } from 'vitest';
 
 import { PrismaClient } from '@prisma/client';
+import { maakGebruikerMetTeam } from './helpers/org';
 import {
   acquireReveal,
   hasActiveLock,
@@ -24,6 +25,9 @@ interface Ctx {
   userA1: string;
   userA2: string;
   userB1: string;
+  orgA1: string;
+  orgA2: string;
+  orgB1: string;
   projectA1: string;
   projectA2: string;
   projectB1: string;
@@ -52,27 +56,12 @@ async function seed(): Promise<Ctx> {
       brandConfigJson: {},
     },
   });
-  const userA1 = await prisma.user.create({
-    data: {
-      email: `a1-${Math.random().toString(36).slice(2, 8)}@t.local`,
-      creditsBalance: 5,
-    },
-  });
-  const userA2 = await prisma.user.create({
-    data: {
-      email: `a2-${Math.random().toString(36).slice(2, 8)}@t.local`,
-      creditsBalance: 5,
-    },
-  });
-  const userB1 = await prisma.user.create({
-    data: {
-      email: `b1-${Math.random().toString(36).slice(2, 8)}@t.local`,
-      creditsBalance: 5,
-    },
-  });
+  const userA1 = await maakGebruikerMetTeam(prisma, { creditsBalance: 5 });
+  const userA2 = await maakGebruikerMetTeam(prisma, { creditsBalance: 5 });
+  const userB1 = await maakGebruikerMetTeam(prisma, { creditsBalance: 5 });
   const projectA1 = await prisma.project.create({
     data: {
-      userId: userA1.id,
+      userId: userA1.user.id,
       title: 'P-A1',
       locationCity: 'Eindhoven',
       locationCountry: 'NL',
@@ -82,7 +71,7 @@ async function seed(): Promise<Ctx> {
   });
   const projectA2 = await prisma.project.create({
     data: {
-      userId: userA2.id,
+      userId: userA2.user.id,
       title: 'P-A2',
       locationCity: 'Eindhoven',
       locationCountry: 'NL',
@@ -92,7 +81,7 @@ async function seed(): Promise<Ctx> {
   });
   const projectB1 = await prisma.project.create({
     data: {
-      userId: userB1.id,
+      userId: userB1.user.id,
       title: 'P-B1',
       locationCity: 'Eindhoven',
       locationCountry: 'NL',
@@ -103,9 +92,12 @@ async function seed(): Promise<Ctx> {
   return {
     tenantA: tenantA.id,
     tenantB: tenantB.id,
-    userA1: userA1.id,
-    userA2: userA2.id,
-    userB1: userB1.id,
+    userA1: userA1.user.id,
+    userA2: userA2.user.id,
+    userB1: userB1.user.id,
+    orgA1: userA1.org.id,
+    orgA2: userA2.org.id,
+    orgB1: userB1.org.id,
     projectA1: projectA1.id,
     projectA2: projectA2.id,
     projectB1: projectB1.id,
@@ -179,6 +171,7 @@ describe('acquireReveal', () => {
     const ctx = await seed();
     const row = await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -188,8 +181,8 @@ describe('acquireReveal', () => {
     expect(row.piiPayloadEnc).toBe('enc-blob');
     expect(row.tenantId).toBe(ctx.tenantA);
 
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userA1 } });
-    expect(user.creditsBalance).toBe(4);
+    const team = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgA1 } });
+    expect(team.creditsBalance).toBe(4);
 
     const ledger = await prisma.creditTransaction.findMany({
       where: { userId: ctx.userA1 },
@@ -203,6 +196,7 @@ describe('acquireReveal', () => {
     const ctx = await seed();
     await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -212,6 +206,7 @@ describe('acquireReveal', () => {
     await expect(
       acquireReveal({
         userId: ctx.userA2,
+        organizationId: ctx.orgA2,
         projectId: ctx.projectA2,
         tenantId: ctx.tenantA,
         eightvanceTalentId: TALENT_ID,
@@ -219,19 +214,20 @@ describe('acquireReveal', () => {
       }),
     ).rejects.toBeInstanceOf(LockExistsError);
 
-    const userA2 = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userA2 } });
-    expect(userA2.creditsBalance).toBe(5);
+    const teamA2 = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgA2 } });
+    expect(teamA2.creditsBalance).toBe(5);
   });
 
   it('blocks when the user has 0 credits', async () => {
     const ctx = await seed();
-    await prisma.user.update({
-      where: { id: ctx.userA1 },
+    await prisma.organization.update({
+      where: { id: ctx.orgA1 },
       data: { creditsBalance: 0 },
     });
     await expect(
       acquireReveal({
         userId: ctx.userA1,
+        organizationId: ctx.orgA1,
         projectId: ctx.projectA1,
         tenantId: ctx.tenantA,
         eightvanceTalentId: TALENT_ID,
@@ -246,12 +242,13 @@ describe('acquireReveal', () => {
   it('spends purchased pack credits when subscription balance is exhausted', async () => {
     const ctx = await seed();
     // No subscription credits, but a purchased pack credit available.
-    await prisma.user.update({
-      where: { id: ctx.userA1 },
+    await prisma.organization.update({
+      where: { id: ctx.orgA1 },
       data: { creditsBalance: 0, purchasedCredits: 1 },
     });
     const row = await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -259,20 +256,21 @@ describe('acquireReveal', () => {
     });
     expect(row.eightvanceTalentId).toBe(TALENT_ID);
 
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userA1 } });
+    const user = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgA1 } });
     expect(user.creditsBalance).toBe(0);
     expect(user.purchasedCredits).toBe(0);
   });
 
   it('blocks when BOTH subscription and purchased credits are 0', async () => {
     const ctx = await seed();
-    await prisma.user.update({
-      where: { id: ctx.userA1 },
+    await prisma.organization.update({
+      where: { id: ctx.orgA1 },
       data: { creditsBalance: 0, purchasedCredits: 0 },
     });
     await expect(
       acquireReveal({
         userId: ctx.userA1,
+        organizationId: ctx.orgA1,
         projectId: ctx.projectA1,
         tenantId: ctx.tenantA,
         eightvanceTalentId: TALENT_ID,
@@ -287,6 +285,7 @@ describe('acquireReveal', () => {
     const ctx = await seed();
     const first = await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -294,6 +293,7 @@ describe('acquireReveal', () => {
     });
     const again = await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -301,7 +301,7 @@ describe('acquireReveal', () => {
     });
     expect(again.id).toBe(first.id);
 
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userA1 } });
+    const user = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgA1 } });
     expect(user.creditsBalance).toBe(4);
   });
 
@@ -309,6 +309,7 @@ describe('acquireReveal', () => {
     const ctx = await seed();
     const first = await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -321,6 +322,7 @@ describe('acquireReveal', () => {
 
     const again = await acquireReveal({
       userId: ctx.userA1,
+      organizationId: ctx.orgA1,
       projectId: ctx.projectA1,
       tenantId: ctx.tenantA,
       eightvanceTalentId: TALENT_ID,
@@ -330,7 +332,7 @@ describe('acquireReveal', () => {
     expect(again.id).not.toBe(first.id);
     expect(again.piiPayloadEnc).toBe('enc-2');
     // ...and it COST a second credit (5 → 4 → 3), not a free reveal.
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userA1 } });
+    const user = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgA1 } });
     expect(user.creditsBalance).toBe(3);
     const ledger = await prisma.creditTransaction.findMany({ where: { userId: ctx.userA1 } });
     expect(ledger).toHaveLength(2);

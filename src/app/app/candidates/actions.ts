@@ -47,6 +47,55 @@ import {
 } from '@/lib/candidate/preferences';
 import type { CvProfile } from '@/lib/candidate/cv-ai';
 import { geocodePlace } from '@/lib/geo/geocode';
+import { canAccessCandidates } from '@/lib/access';
+import { isCandidateIntakeEnabled } from '@/lib/candidate-intake';
+import { getAllowedTenantIds } from '@/lib/tenant-access';
+
+/** Thrown by the guards below; surfaces as a 403-ish error boundary. */
+function forbidden(message: string): Error {
+  const err = new Error(message);
+  (err as Error & { status?: number }).status = 403;
+  return err;
+}
+
+/**
+ * Guard for every RECRUITER-driven candidate action.
+ *
+ * The middleware only gates by PATH, and a Server Action posts to whatever page
+ * the user is currently on — so an account without candidate access could reach
+ * these actions from, say, /app/projects and the path check never fired. The
+ * authorization therefore has to live in the action itself.
+ *
+ * Two checks, both fail-closed:
+ *   1. this deploy has a candidate-intake surface at all, and
+ *   2. the CURRENT DB row (not the up-to-8h-stale JWT claim) grants access.
+ */
+async function requireCandidateRecruiter() {
+  const user = await requireUser();
+  const fresh = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { role: true, candidatesEnabled: true },
+  });
+  if (!fresh) throw forbidden('Forbidden: unknown account');
+  const isAdmin = fresh.role === 'ADMIN';
+  if (!isCandidateIntakeEnabled() && !isAdmin) {
+    throw forbidden('Not found: candidate intake is disabled on this deployment');
+  }
+  if (!canAccessCandidates({ role: fresh.role, candidatesEnabled: fresh.candidatesEnabled })) {
+    throw forbidden('Forbidden: candidate access required');
+  }
+  return { ...user, role: fresh.role };
+}
+
+/**
+ * Guard for the PUBLIC (token-authenticated) candidate actions. There is no
+ * account to check, only whether this deploy has an intake surface at all.
+ */
+function requireCandidateIntakeSurface(): void {
+  if (!isCandidateIntakeEnabled()) {
+    throw forbidden('Not found: candidate intake is disabled on this deployment');
+  }
+}
 
 /**
  * Best-effort forward-geocode each desired work region so the match can bound
@@ -269,7 +318,7 @@ async function syncAndMatch(
 export async function createCandidateAction(
   input: OnboardingInput & { tenantId: string; richProfile?: unknown; note?: string },
 ): Promise<CreateCandidateResult> {
-  const user = await requireUser();
+  const user = await requireCandidateRecruiter();
 
   const parsed = onboardingSchema.safeParse(input);
   if (!parsed.success) {
@@ -296,10 +345,20 @@ export async function createCandidateAction(
   });
   if (!tenant) return { ok: false, reason: 'no_tenant' };
 
-  // Claim the pool's intake org for the first recruiter who creates a candidate
-  // here, so public /apply applicants land in this org's dashboard. Guarded on
-  // ownerOrganizationId:null → set-once, race-safe; never overwrites a claim.
-  if (!tenant.ownerOrganizationId) {
+  // Existence is not authorization. Without this check any logged-in account
+  // could create a candidate in ANOTHER customer's pool — which both wrote to
+  // that customer's 8vance account under their credentials AND (because pool
+  // access is derived from "my org has a candidate here") handed the caller
+  // permanent read access to their candidate roster.
+  const allowedTenantIds = await getAllowedTenantIds(user.id, user.role);
+  if (!allowedTenantIds.has(tenant.id)) {
+    return { ok: false, reason: 'no_tenant' };
+  }
+
+  // Pool ownership is an ADMIN decision, never a side effect of being first.
+  // It decides where public /apply applicants land, so self-claiming let any
+  // account divert another operator's inbound candidates to itself.
+  if (!tenant.ownerOrganizationId && user.role === 'ADMIN') {
     await prisma.tenant
       .updateMany({
         where: { id: tenant.id, ownerOrganizationId: null },
@@ -365,7 +424,8 @@ export async function createCandidateAction(
       select: { id: true },
     });
     candidateId = created.id;
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.create' });
     return { ok: false, reason: 'internal' };
   }
 
@@ -403,7 +463,7 @@ export async function importPoolTalentAction(input: {
   tenantId: string;
   talentId: number;
 }): Promise<ImportPoolTalentResult> {
-  const user = await requireUser();
+  const user = await requireCandidateRecruiter();
   const tenantId = String(input.tenantId ?? '').trim();
   const talentId = Number(input.talentId);
   if (!tenantId) return { ok: false, reason: 'no_tenant' };
@@ -472,7 +532,8 @@ export async function importPoolTalentAction(input: {
       select: { id: true },
     });
     return { ok: true, candidateId: created.id, alreadyExisted: false };
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.create-from-talent' });
     return { ok: false, reason: 'internal' };
   }
 }
@@ -559,7 +620,7 @@ export async function bulkImportPoolTalentsAction(input: {
   ids?: number[];
   excluded?: number[];
 }): Promise<BulkImportPoolResult> {
-  const user = await requireUser();
+  const user = await requireCandidateRecruiter();
   const tenantId = String(input.tenantId ?? '').trim();
   if (!tenantId) return { ok: false, reason: 'no_tenant' };
   if (input.mode !== 'ids' && input.mode !== 'all') {
@@ -631,7 +692,8 @@ export async function bulkImportPoolTalentsAction(input: {
           })),
         });
         imported += res.count;
-      } catch {
+      } catch (err) {
+        reportError(err, { area: 'candidates.import-ids' });
         return { ok: false, reason: 'internal' };
       }
     }
@@ -749,7 +811,7 @@ export type PortalInviteResult =
 export async function createPortalInviteAction(
   candidateId: string,
 ): Promise<PortalInviteResult> {
-  const user = await requireUser();
+  const user = await requireCandidateRecruiter();
   const organizationId = await getOrCreateUserOrg(user.id);
 
   const candidate = await prisma.candidate.findUnique({
@@ -770,7 +832,8 @@ export async function createPortalInviteAction(
       where: { id: candidateId },
       data: { portalToken: token, portalTokenExpires: expires },
     });
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.portal-token' });
     return { ok: false, reason: 'internal' };
   }
 
@@ -800,7 +863,7 @@ export async function createDraftInviteAction(input: {
   tenantId: string;
   name?: string;
 }): Promise<DraftInviteResult> {
-  const user = await requireUser();
+  const user = await requireCandidateRecruiter();
 
   // Resolve the pool: explicit tenantId wins; otherwise fall back to the
   // admin-flagged default pool (or the sole pool). Only fail when none.
@@ -816,6 +879,12 @@ export async function createDraftInviteAction(input: {
     select: { id: true },
   });
   if (!tenant) return { ok: false, reason: 'no_tenant' };
+
+  // Existence is not authorization — see createCandidateAction. This action
+  // also mints a PUBLIC portal token, so an unauthorized pool here would hand
+  // out a shareable link into another customer's intake.
+  const allowedTenantIds = await getAllowedTenantIds(user.id, user.role);
+  if (!allowedTenantIds.has(tenant.id)) return { ok: false, reason: 'no_tenant' };
 
   const organizationId = await getOrCreateUserOrg(user.id);
   const name = String(input.name ?? '').trim() || SELF_ONBOARD_PLACEHOLDER_NAME;
@@ -837,7 +906,8 @@ export async function createDraftInviteAction(input: {
       select: { id: true },
     });
     candidateId = created.id;
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.create-with-portal' });
     return { ok: false, reason: 'internal' };
   }
 
@@ -858,6 +928,7 @@ export async function submitPortalOnboardingAction(
   token: string,
   input: OnboardingInput,
 ): Promise<PortalSubmitResult> {
+  requireCandidateIntakeSurface();
   const cleanToken = String(token ?? '').trim();
   if (!cleanToken) return { ok: false, reason: 'token' };
 
@@ -949,7 +1020,8 @@ export async function submitPortalOnboardingAction(
       },
     });
     claimed = res.count;
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.claim-token' });
     return { ok: false, reason: 'internal' };
   }
   if (claimed !== 1) {
@@ -1005,7 +1077,8 @@ export async function deletePortalCandidateAction(
       },
     });
     if (res.count !== 1) return { ok: false, reason: 'token' };
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.consume-token' });
     return { ok: false, reason: 'internal' };
   }
 
@@ -1064,6 +1137,7 @@ export async function submitPortalCvOnboardingAction(
   token: string,
   input: PortalCvInput,
 ): Promise<PortalCvSubmitResult> {
+  requireCandidateIntakeSurface();
   const cleanToken = String(token ?? '').trim();
   if (!cleanToken) return { ok: false, reason: 'token' };
 
@@ -1120,7 +1194,8 @@ export async function submitPortalCvOnboardingAction(
   let resolved;
   try {
     resolved = await resolveCvSkillsForTenant(candidate.tenantId, data.cvText, locale);
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.resolve-skills' });
     return { ok: false, reason: 'internal' };
   }
 
@@ -1200,7 +1275,8 @@ export async function submitPortalCvOnboardingAction(
       },
     });
     claimed = res.count;
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.claim-token-skills' });
     return { ok: false, reason: 'internal' };
   }
   if (claimed !== 1) {
@@ -1316,6 +1392,7 @@ export async function submitPublicApplicationAction(
   slug: string,
   input: PublicApplyInput,
 ): Promise<PublicApplyResult> {
+  requireCandidateIntakeSurface();
   // 1. Rate-limit per IP BEFORE doing any work (the public path is unauthed).
   const ip = await publicClientIp();
   const rate = await consumeCvRate(cvRateKey({ ip }));
@@ -1390,7 +1467,8 @@ export async function submitPublicApplicationAction(
       },
       select: { id: true },
     });
-  } catch {
+  } catch (err) {
+    reportError(err, { area: 'candidates.anonymous-create' });
     return { ok: false, reason: 'internal' };
   }
 

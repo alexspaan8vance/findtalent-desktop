@@ -14,8 +14,6 @@ import { FINDTALENT_TIER_METADATA_KEY } from '@/lib/stripe/types';
  * surfaced to the caller only as a generic, non-sensitive error.
  */
 
-class PlanActionError extends Error {}
-
 const createSchema = z.object({
   name: z.string().trim().min(1).max(60),
   priceEur: z.coerce.number().int().min(0).max(100_000),
@@ -41,12 +39,17 @@ const idSchema = z.object({ id: z.string().min(1) });
  */
 export async function createPlanAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const data = createSchema.parse({
+  // safeParse → no-op on invalid input instead of throwing a ZodError to the
+  // Next error boundary. Consumed by a plain server-component <form action>
+  // (void return), so there is no result channel to render the error.
+  const parsed = createSchema.safeParse({
     name: formData.get('name'),
     priceEur: formData.get('priceEur'),
     creditsPerPeriod: formData.get('creditsPerPeriod'),
     periodMonths: formData.get('periodMonths'),
   });
+  if (!parsed.success) return;
+  const data = parsed.data;
 
   let priceId: string;
   let productId: string;
@@ -70,7 +73,9 @@ export async function createPlanAction(formData: FormData): Promise<void> {
       '[admin-plans] stripe create failed:',
       err instanceof Error ? err.message : 'unknown',
     );
-    throw new PlanActionError('Could not create the plan in Stripe.');
+    // Stripe failure: abort without persisting a local Plan row. Don't throw
+    // (would crash the plain-form action to the error boundary).
+    return;
   }
 
   const plan = await prisma.plan.create({
@@ -111,16 +116,18 @@ export async function createPlanAction(formData: FormData): Promise<void> {
  */
 export async function editPlanAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const data = editSchema.parse({
+  const parsed = editSchema.safeParse({
     id: formData.get('id'),
     name: formData.get('name'),
     creditsPerPeriod: formData.get('creditsPerPeriod'),
     periodMonths: formData.get('periodMonths'),
     active: formData.get('active'),
   });
+  if (!parsed.success) return;
+  const data = parsed.data;
 
   const existing = await prisma.plan.findUnique({ where: { id: data.id } });
-  if (!existing) throw new PlanActionError('Plan not found.');
+  if (!existing) return;
 
   await prisma.plan.update({
     where: { id: data.id },
@@ -156,10 +163,12 @@ export async function editPlanAction(formData: FormData): Promise<void> {
  */
 export async function deactivatePlanAction(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const { id } = idSchema.parse({ id: formData.get('id') });
+  const parsed = idSchema.safeParse({ id: formData.get('id') });
+  if (!parsed.success) return;
+  const { id } = parsed.data;
 
   const plan = await prisma.plan.findUnique({ where: { id } });
-  if (!plan) throw new PlanActionError('Plan not found.');
+  if (!plan) return;
 
   await prisma.plan.update({ where: { id }, data: { active: false } });
 

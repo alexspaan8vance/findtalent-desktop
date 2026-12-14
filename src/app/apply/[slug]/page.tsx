@@ -3,6 +3,7 @@ import { getTranslations } from 'next-intl/server';
 
 import { prisma } from '@/lib/db';
 import { getBrandTheme } from '@/lib/brand/config';
+import { isCandidateIntakeEnabled } from '@/lib/candidate-intake';
 import { ApplyForm } from './apply-form';
 
 export const dynamic = 'force-dynamic';
@@ -24,6 +25,10 @@ export default async function PublicApplyPage({
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  // Employer-only deploys have no candidate intake: this public registration
+  // page must not exist there (see src/lib/candidate-intake).
+  if (!isCandidateIntakeEnabled()) notFound();
+
   const { slug } = await params;
   const cleanSlug = String(slug ?? '').trim().toLowerCase();
 

@@ -16,10 +16,29 @@ import {
  * whole euros for readability and multiply at create-time.
  */
 export const PLAN_TIERS = [
-  { key: 'try', name: 'Try', priceEur: 99, creditsPerPeriod: 1, periodMonths: 2 },
-  { key: 'basic', name: 'Basic', priceEur: 249, creditsPerPeriod: 2, periodMonths: 2 },
-  { key: 'pro', name: 'Pro', priceEur: 499, creditsPerPeriod: 4, periodMonths: 2 },
+  { key: 'try', name: 'Try', priceEur: 99, creditsPerPeriod: 1, periodMonths: 2, seats: 1 },
+  { key: 'basic', name: 'Basic', priceEur: 249, creditsPerPeriod: 2, periodMonths: 2, seats: 5 },
+  { key: 'pro', name: 'Pro', priceEur: 499, creditsPerPeriod: 4, periodMonths: 2, seats: null },
 ] as const;
+
+/**
+ * Hoeveel leden een organisatie ZONDER abonnement mag hebben.
+ *
+ * Eén: jezelf. Zonder deze grens kon iemand op een gratis account vijftig
+ * collega's uitnodigen die allemaal meeliften op de gedeelde onthullingen —
+ * een teamgenoot hergebruikt een reveal immers gratis.
+ */
+export const FREE_SEATS = 1;
+
+/**
+ * Het stoelenaantal van een tier. `null` = onbeperkt.
+ * Onbekende of ontbrekende plannen vallen terug op de gratis grens.
+ */
+export function seatsForPlanKey(planKey: string | null | undefined): number | null {
+  if (!planKey) return FREE_SEATS;
+  const tier = PLAN_TIERS.find((t) => t.key === planKey);
+  return tier ? tier.seats : FREE_SEATS;
+}
 
 export type PlanTier = (typeof PLAN_TIERS)[number];
 

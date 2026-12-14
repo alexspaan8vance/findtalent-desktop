@@ -12,7 +12,7 @@ import { NextResponse } from 'next/server';
 
 import { auth } from '@/auth';
 import { prisma } from '@/lib/db';
-import { getAllowedTenantIds } from '@/lib/tenant-access';
+import { getProjectTargetableTenantIds } from '@/lib/tenant-access';
 
 interface TenantRow {
   id: string;
@@ -51,7 +51,7 @@ export async function GET(): Promise<NextResponse> {
   if (!me) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   }
-  const allowedTenantIds = await getAllowedTenantIds(userId, me.role);
+  const allowedTenantIds = await getProjectTargetableTenantIds(userId, me.role);
 
   // No in-memory cache: the tenant list is a tiny query, and a stale cache made
   // the wizard pre-select the OLD default pool for up to 60s after an admin

@@ -30,6 +30,21 @@ describe('readableVacancyUrl', () => {
   it('returns null for an unsupported host', () => {
     expect(readableVacancyUrl(123, 'X', 'https://randstad.nl')).toBeNull();
   });
+
+  it('accepts extra hosts from READABLE_VACANCY_HOSTS env (config, not code)', () => {
+    const prev = process.env.READABLE_VACANCY_HOSTS;
+    try {
+      process.env.READABLE_VACANCY_HOSTS = 'werkenbijargoszorggroep.nl';
+      expect(
+        readableVacancyUrl(555, 'Zorg Medewerker', 'https://www.werkenbijargoszorggroep.nl'),
+      ).toBe('https://werkenbijargoszorggroep.nl/vacature/555-zorg-medewerker/');
+      // A host still NOT in the (default+env) set stays null.
+      expect(readableVacancyUrl(555, 'X', 'https://randstad.nl')).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.READABLE_VACANCY_HOSTS;
+      else process.env.READABLE_VACANCY_HOSTS = prev;
+    }
+  });
   it('returns null on missing title / bad jobId / bad website', () => {
     expect(readableVacancyUrl(0, 'X', 'https://tjellens.nl')).toBeNull();
     expect(readableVacancyUrl(123, '', 'https://tjellens.nl')).toBeNull();

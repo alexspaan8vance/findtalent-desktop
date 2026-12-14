@@ -19,7 +19,7 @@ import {
 } from '@/lib/eightvance/job-sync';
 import { TenantNotConfiguredError } from '@/lib/eightvance/tenant-client';
 import { VanceError } from '@/lib/eightvance/errors';
-import { getAllowedTenantIds } from '@/lib/tenant-access';
+import { getProjectTargetableTenantIds } from '@/lib/tenant-access';
 import { createProjectSchema } from '../new/schema';
 
 export type ProjectActionResult =
@@ -209,14 +209,15 @@ export async function rerunMatch(projectId: string): Promise<ProjectActionResult
  *                      so deleting the pool does NOT cascade its matches — we
  *                      delete the Match rows for (project, removed tenant)
  *                      explicitly so the shortlist shows no orphaned cards.
- *   - KEPT tenant    → clear eightvanceJobId/TaskId (+ status→DRAFT) so the
- *                      next sync CREATES A FRESH job carrying the new criteria,
- *                      exactly as before.
+ *   - KEPT tenant    → clear eightvanceTaskId (+ status→DRAFT) zodat de sync
+ *                      opnieuw matcht. Het jobId BLIJFT staan.
  *
- * Why a fresh job for kept pools: `syncProjectToVance` REUSES an existing job id
- * (skipping job.create) and just re-issues the match — which would re-match the
- * STALE 8vance job built from the old criteria. Clearing `eightvanceJobId`
- * forces a fresh job, cleaner than PATCH-diffing the job's skill sub-resources.
+ * Waarom het jobId blijft staan: `syncProjectToVance` vergelijkt zelf een
+ * vingerafdruk van de criteria en maakt alleen een verse vacature wanneer die
+ * echt is gewijzigd. Losse skills bijwerken kan niet (DELETE op een
+ * skill-subresource geeft 403), dus hermaken blijft de enige weg bij een
+ * wijziging — maar altijd wissen betekende dat ELKE opslag er een aanmaakte,
+ * ook een zonder enige wijziging, tussen de echte vacatures van de klant.
  *
  * Min-years is not persisted (no schema column) — it's threaded straight into
  * this immediate sync, exactly like create.
@@ -261,7 +262,7 @@ export async function updateProjectAction(
   // 8vance creds). Same org-ownership scope as the candidate pool routes. Note:
   // we only authorize the REQUESTED set; REMOVED tenants need no check (the diff
   // below just deletes their pool rows).
-  const allowedTenantIds = await getAllowedTenantIds(user.id, user.role);
+  const allowedTenantIds = await getProjectTargetableTenantIds(user.id, user.role);
   if (requestedTenantIds.some((id) => !allowedTenantIds.has(id))) {
     return { ok: false, reason: 'precondition', message: 'One of the selected pools is not available to you.' };
   }
@@ -283,6 +284,7 @@ export async function updateProjectAction(
           skillsJson: data.skills,
           languagesJson: data.languages,
           educationLevel: data.educationLevel ?? null,
+          minYearsExperience: data.minYearsExperience || null,
           status: 'DRAFT',
         },
       });
@@ -329,10 +331,26 @@ export async function updateProjectAction(
         existingTenantIds.has(id),
       );
       if (keptTenantIds.length > 0) {
+        // Pools van vóór de vingerafdruk: we weten niet met welke criteria
+        // hun vacature is gemaakt, dus vergelijken kan niet. Daar het oude
+        // gedrag: jobId wissen, zodat de sync een verse vacature met de nieuwe
+        // criteria (en een afdruk) maakt. Anders zou een echte wijziging stil
+        // tegen de OUDE vacature matchen.
+        await tx.projectPool.updateMany({
+          where: {
+            projectId: project.id,
+            tenantId: { in: keptTenantIds },
+            criteriaFingerprint: null,
+          },
+          data: { eightvanceJobId: null },
+        });
         await tx.projectPool.updateMany({
           where: { projectId: project.id, tenantId: { in: keptTenantIds } },
+          // Het jobId blijft staan: de sync vergelijkt zelf de
+          // criteria-vingerafdruk en maakt alleen een verse vacature bij een
+          // echte wijziging. Hier wissen betekende dat ELKE opslag er een
+          // aanmaakte, ook een zonder wijziging.
           data: {
-            eightvanceJobId: null,
             eightvanceTaskId: null,
             status: 'DRAFT',
           },

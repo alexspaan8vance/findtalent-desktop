@@ -12,7 +12,8 @@ import type {
   ExperienceYearsBucket,
   TravelBucket,
 } from '@/lib/anonymize/types';
-import { bucketRank } from '@/lib/travel/bucketize';
+import { passesKeywords, passesMinScore, passesTravel } from '@/lib/match/filter-rows';
+import { smoothScoreFromRaw } from '@/lib/candidate/score-smoothing';
 import { ProficiencyMeter } from '@/components/proficiency-meter';
 import { ScoreRing } from '@/components/score-ring';
 import { StageSelect, type SelectableStage } from '@/components/shortlist/stage-select';
@@ -23,6 +24,13 @@ import { MatchRadar, type RadarPoint } from './match-radar';
 import { toggleFavorite } from './actions';
 import { rerunMatch } from '../actions';
 import { moveCandidate } from '../pipeline/actions';
+
+/**
+ * Highest value the smoothing table can output: a raw 100% maps to 92 (see
+ * lib/candidate/score-smoothing CALIBRATION). Used to cap the min-score slider
+ * so a max drag still shows the top matches instead of hiding every row.
+ */
+const SMOOTHED_SCORE_MAX = 92;
 
 export interface ShortlistRow {
   id: string;
@@ -406,8 +414,10 @@ export function ShortlistGrid({ projectId, rows, stages }: Props): React.ReactEl
       if (filters.favoritesOnly && !fav) return false;
       if (filters.stage !== 'all' && st !== filters.stage) return false;
 
-      // Min score.
-      if (filters.minScore > 0 && r.score < filters.minScore) return false;
+      // Min score. Compare on the SAME smoothed 8vance-platform scale the ring
+      // now displays (see ScoreRing below) so the filter and the shown number
+      // agree — a slider at 80 hides rows whose displayed % is below 80.
+      if (!passesMinScore(smoothScoreFromRaw(r.score), filters.minScore)) return false;
 
       // Skills — AND/OR over tokens. Also honor must_have_match: a token that
       // names a must-have skill counts as a match regardless of casing.
@@ -424,9 +434,14 @@ export function ShortlistGrid({ projectId, rows, stages }: Props): React.ReactEl
       // Keywords — free-text include/exclude across skills + experience +
       // education. `-foo` excludes; bare word includes. Includes are AND.
       if (filters.keywordsInclude.length > 0 || filters.keywordsExclude.length > 0) {
-        const hay = keywordHaystack(p);
-        if (filters.keywordsExclude.some((k) => hay.includes(k))) return false;
-        if (!filters.keywordsInclude.every((k) => hay.includes(k))) return false;
+        if (
+          !passesKeywords(
+            keywordHaystack(p),
+            filters.keywordsInclude,
+            filters.keywordsExclude,
+          )
+        )
+          return false;
       }
 
       // Experiences / functions (any selected matches).
@@ -485,17 +500,19 @@ export function ShortlistGrid({ projectId, rows, stages }: Props): React.ReactEl
         if (!hit) return false;
       }
 
-      // Travel time (+ include-unknown). Keep a row iff its bucket for the
-      // selected mode is at or below the max; null/undefined buckets are kept
-      // only when include-unknown is on (mirrors the years/edu range filters).
-      if (filters.travelMode !== null) {
-        const bucket = p.travel?.[filters.travelMode] ?? null;
-        if (bucket == null) {
-          if (!filters.travelIncludeUnknown) return false;
-        } else if (bucketRank(bucket) > bucketRank(filters.travelMax)) {
-          return false;
-        }
-      }
+      // Travel time (+ include-unknown) — shared predicate with the match view
+      // (see lib/match/filter-rows). Keep a row iff its bucket for the selected
+      // mode is at or below the max; null/undefined buckets are kept only when
+      // include-unknown is on.
+      if (
+        !passesTravel(
+          p.travel,
+          filters.travelMode,
+          filters.travelMax,
+          filters.travelIncludeUnknown,
+        )
+      )
+        return false;
 
       return true;
     });
@@ -1208,7 +1225,10 @@ function FiltersPanel({
             <input
               type="range"
               min={0}
-              max={100}
+              // Cap at the smoothed 8vance ceiling (the smoothing table maxes a
+              // raw 100% at 92). The rows now filter on the smoothed value, so a
+              // higher max would hide EVERY card — including perfect matches.
+              max={SMOOTHED_SCORE_MAX}
               step={5}
               value={filters.minScore}
               onChange={(e) => patch({ minScore: Number(e.target.value) })}
@@ -1645,7 +1665,12 @@ function ShortlistCard({
           </div>
         </div>
         <div className="flex flex-col items-end gap-2">
-          <ScoreRing score={row.score} />
+          {/* Show the SMOOTHED 8vance-platform % (same scale as the candidate
+              →jobs view), not raw×100, so a match reads identically across
+              screens. Shortlist rows are all real own-pool/project matches
+              (Match has no cross-company `1`-sentinel), so a plain smooth is
+              correct here — no reliability guard needed. */}
+          <ScoreRing score={smoothScoreFromRaw(row.score)} />
           <button
             type="button"
             onClick={onFavorite}

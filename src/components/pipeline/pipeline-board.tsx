@@ -251,13 +251,17 @@ export function PipelineBoard({
         </div>
       )}
       <div
-        className="ft-board mt-5 grid flex-1 gap-3 overflow-hidden pb-2"
+        className="ft-board mt-5 grid flex-1 gap-3 overflow-x-auto overflow-y-hidden pb-2 [--ft-col-min:13rem] sm:[--ft-col-min:0px]"
         style={{
           // Collapsed columns shrink to a thin fixed strip; expanded columns
           // share the remaining width. (A flat repeat(N,1fr) kept collapsed
           // columns full-width + empty — the reported bug.)
+          // On small screens each expanded column keeps a readable minimum
+          // width (`--ft-col-min`), so 5+ stages scroll horizontally instead of
+          // crushing to slivers; from `sm` up the minimum is 0 and columns fit
+          // the viewport width exactly as before.
           gridTemplateColumns: columns
-            .map((c) => (collapsed[c.id] ? '2.75rem' : 'minmax(0, 1fr)'))
+            .map((c) => (collapsed[c.id] ? '2.75rem' : 'minmax(var(--ft-col-min, 0px), 1fr)'))
             .join(' '),
         }}
         role="list"

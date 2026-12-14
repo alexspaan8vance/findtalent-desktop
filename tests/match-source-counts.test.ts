@@ -20,8 +20,8 @@ describe("buildSourceCounts — skipped feed is distinguishable from a genuine z
 
   it("tags an attempted external feed that was skipped/errored with its skip reason", () => {
     const { counts } = buildSourceCounts({
-      rowSources: ["tjellens_ecosysteem", "tjellens_ecosysteem", null],
-      attempted: [FEED, "tjellens_ecosysteem"],
+      rowSources: ["recruiterx_ecosysteem", "recruiterx_ecosysteem", null],
+      attempted: [FEED, "recruiterx_ecosysteem"],
       skipped: [{ slug: FEED, reason: "error" }],
       hasLocationFilter: true,
     });

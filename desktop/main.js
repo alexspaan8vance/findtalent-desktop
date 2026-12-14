@@ -120,6 +120,9 @@ function serverEnv(cfg, port) {
     BRAND_NAME: cfg.BRAND_NAME,
     APP_VERSION: app.getVersion(),
     FEEDBACK_WEBHOOK_URL: cfg.FEEDBACK_WEBHOOK_URL || '',
+    // Candidate onboarding is opt-in upstream since findtalent be032a9 (off =
+    // the Candidates menu disappears). The desktop app has always shipped it.
+    CANDIDATE_INTAKE: 'true',
     // 8vance creds are NOT set here — Bob adds his pool (creds) via Admin,
     // stored encrypted in the local DB. Billing/mail/cron env stay absent
     // (optional features off by default).

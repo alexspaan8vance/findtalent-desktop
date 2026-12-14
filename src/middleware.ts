@@ -3,6 +3,7 @@ import { NextResponse, type NextResponse as NextResponseType } from 'next/server
 
 import { authConfig } from '@/auth.config';
 import { canAccessCandidates } from '@/lib/access';
+import { isCandidateIntakeEnabled } from '@/lib/candidate-intake';
 
 const { auth } = NextAuth(authConfig);
 
@@ -164,6 +165,24 @@ export default auth((req) => {
     pathname.startsWith('/app/candidates/') ||
     pathname === '/api/candidates' ||
     pathname.startsWith('/api/candidates/');
+
+  // Deploy-level kill switch. When candidate intake is off this deploy is an
+  // employer portal only, so the whole surface is gone rather than merely
+  // hidden — ADMIN keeps it for support work. Checked BEFORE the per-account
+  // flag: "the feature does not exist here" outranks "you lack the grant".
+  if (isCandidateArea && !isCandidateIntakeEnabled() && user.role !== 'ADMIN') {
+    if (pathname.startsWith('/api/')) {
+      return applySecurityHeaders(
+        NextResponse.json({ error: 'not_found' }, { status: 404 }),
+        nonce,
+      );
+    }
+    const url = nextUrl.clone();
+    url.pathname = '/app/projects';
+    url.search = '';
+    return applySecurityHeaders(NextResponse.redirect(url), nonce);
+  }
+
   const candidatesEnabled = (user as { candidatesEnabled?: boolean }).candidatesEnabled;
   if (isCandidateArea && !canAccessCandidates({ role: user.role, candidatesEnabled })) {
     if (pathname.startsWith('/api/')) {

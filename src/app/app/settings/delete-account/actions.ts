@@ -17,8 +17,10 @@ export async function exportAccountAction(): Promise<void> {
       name: true,
       role: true,
       createdAt: true,
-      creditsBalance: true,
-      purchasedCredits: true,
+      organization: {
+        // Credits horen bij de organisatie.
+        select: { creditsBalance: true, purchasedCredits: true },
+      },
       projects: {
         select: {
           id: true,
@@ -65,7 +67,11 @@ export async function deleteAccountAction(formData: FormData): Promise<void> {
   const user = await requireUser();
   const confirm = String(formData.get('confirm') ?? '').trim();
   if (confirm !== 'DELETE') {
-    throw new Error('Confirmation text does not match.');
+    // Wrong confirmation text is USER input, not an exceptional condition —
+    // don't `throw` (that crashes to the Next error boundary). Redirect back to
+    // the page with an error flag it renders inline, mirroring the billing
+    // choose-plan redirect-style error channel.
+    redirect('/app/settings/delete-account?error=confirm');
   }
 
   // Cascade deletes handle Project/Match/Reveal/CreditTransaction/SavedSearch

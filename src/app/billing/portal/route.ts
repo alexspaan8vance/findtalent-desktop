@@ -2,13 +2,14 @@ import { NextResponse } from 'next/server';
 
 import { requireUser } from '@/lib/auth-helpers';
 import { createPortalSession } from '@/lib/stripe/checkout';
+import { env } from '@/lib/env';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
   const user = await requireUser();
-  const base = process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+  const base = env.NEXTAUTH_URL ?? 'http://localhost:3000';
   // `?flow=change-plan` opens the portal directly on the plan-switch screen so
   // upgrades/downgrades prorate the existing subscription.
   const flow =

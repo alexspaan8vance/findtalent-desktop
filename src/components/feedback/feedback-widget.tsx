@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslations } from 'next-intl';
 
 /**
  * Floating in-app feedback button. Bob clicks it, optionally "picks" an element
@@ -44,6 +45,7 @@ function cssSelector(el: Element): string {
 }
 
 export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
+  const t = useTranslations('feedback');
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -156,7 +158,7 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
           type="button"
           onClick={() => setOpen(true)}
           className="fixed bottom-5 right-5 z-[9998] rounded-full bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg hover:bg-indigo-700"
-          aria-label="Feedback geven"
+          aria-label={t('buttonAriaLabel')}
         >
           💬 Feedback
         </button>
@@ -226,7 +228,7 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             rows={4}
-            placeholder="Wat is er mis of wat wil je anders? Beschrijf het zo concreet mogelijk."
+            placeholder={t('messagePlaceholder')}
             className="mb-2 w-full resize-none rounded-md border border-zinc-300 px-2.5 py-2 text-sm text-zinc-900 outline-none focus:border-indigo-500"
           />
 
@@ -244,7 +246,7 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
           )}
           {status === 'error' && (
             <p className="mt-2 text-center text-xs text-red-600">
-              Er ging iets mis — opgeslagen, we proberen 't later opnieuw.
+              Er ging iets mis — opgeslagen, we proberen &apos;t later opnieuw.
             </p>
           )}
           <p className="mt-2 text-[11px] text-zinc-400">

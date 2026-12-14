@@ -7,6 +7,9 @@
 # ---- deps ------------------------------------------------------------------
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
+# npm 11.21+ in node:24-bookworm-slim may resolve the musl variant of
+# @next/swc; force glibc so Turbopack finds its native bindings.
+ENV npm_config_libc=glibc
 
 # OpenSSL is needed by Prisma engine.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \

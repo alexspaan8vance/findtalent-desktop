@@ -47,7 +47,7 @@ export default async function BrandingPage() {
               name="name"
               defaultValue={theme.name}
               maxLength={80}
-              placeholder="FindTalent"
+              placeholder="Acme Talent"
               className="mt-2 block w-full rounded-md border border-[var(--ft-border)] bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-[var(--ft-accent)]"
             />
             <p className="mt-1 text-xs text-zinc-500">

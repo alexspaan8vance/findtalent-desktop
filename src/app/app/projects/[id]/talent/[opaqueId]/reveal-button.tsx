@@ -5,16 +5,23 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { useTranslations } from 'next-intl';
 
+import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useToast } from '@/components/ui/toast';
+
 import type { RevealActionResult, RevealReason } from './actions';
 
 interface Props {
   matchId: string;
   action: (matchId: string) => Promise<RevealActionResult>;
+  /** Viewer's available credit balance, shown in the confirm dialog. */
+  credits: number;
 }
 
-export function RevealButton({ matchId, action }: Props): React.ReactElement {
+export function RevealButton({ matchId, action, credits }: Props): React.ReactElement {
   const router = useRouter();
   const t = useTranslations('reveal');
+  const { confirm, dialog } = useConfirm();
+  const toast = useToast();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [needCredits, setNeedCredits] = useState(false);
@@ -36,12 +43,22 @@ export function RevealButton({ matchId, action }: Props): React.ReactElement {
     }
   };
 
-  const onClick = (): void => {
+  const onClick = async (): Promise<void> => {
+    // Reveal spends 1 credit irreversibly — confirm first, showing the balance.
+    const ok = await confirm({
+      title: t('confirmTitle'),
+      body: t('confirmBalance', { count: credits }),
+      confirmLabel: t('confirmCta'),
+      cancelLabel: t('confirmCancel'),
+    });
+    if (!ok) return;
+
     setError(null);
     setNeedCredits(false);
     startTransition(async () => {
       const res = await action(matchId);
       if (res.ok) {
+        toast.success(t('revealed'));
         router.refresh();
       } else {
         setNeedCredits(res.reason === 'insufficient_credits');
@@ -52,9 +69,10 @@ export function RevealButton({ matchId, action }: Props): React.ReactElement {
 
   return (
     <div className="mt-4">
+      {dialog}
       <button
         type="button"
-        onClick={onClick}
+        onClick={() => void onClick()}
         disabled={pending}
         className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
       >

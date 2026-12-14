@@ -604,7 +604,7 @@ export type JobGapResult =
       totalCount: number;
       employer: string | null;
       /** The actual hiring company when the poster recruits on its behalf
-       * (8vance `hiring_company_label`, e.g. "Stork IMM" posted via Tjellens). */
+       * (8vance `hiring_company_label`, e.g. "Acme BV" posted via Recruiter X). */
       hiringCompany: string | null;
       contractType: string | null;
       location: string | null;
@@ -673,8 +673,8 @@ function jobContact(
  *  - `web_link` = the ORIGINAL vacancy on the source site — for JobDigger /
  *    open-market feeds this is the real posting (e.g. bouwvacatures.nl/...).
  *    Preferred: the recruiter wants the actual vacancy, not a portal.
- *  - `public_url` = another source-site original (e.g. tjellens.nl); may redirect
- *    a stale deep-link to its homepage, so tjellens is rebuilt separately via
+ *  - `public_url` = another source-site original (e.g. recruiter-x.nl); may redirect
+ *    a stale deep-link to its homepage, so that host is rebuilt separately via
  *    readableVacancyUrl (extendedVacancyUrl runs BEFORE this).
  *  - `apply_url` = the 8vance career-portal redirect (career.8vance.com,
  *    register/apply wall). It resolves but does NOT show the original vacancy —
@@ -892,6 +892,10 @@ export async function getJobGapAction(
 
   const matchedCount = gapSkills.filter((s) => s.matched).length;
 
+  // The TRUE original employer posting, when 8vance exposes it (JobDigger /
+  // open-market feeds carry it as web_link). Preferred over everything else.
+  const webLink = extended && isHttpUrl(extended.web_link) ? extended.web_link : null;
+
   // Cache the real score back onto the persisted match row(s) for this candidate
   // + job so the LIST stops showing the degenerate 100% and can display/sort by
   // the true score on the next render. Best-effort: never fail the detail on it.
@@ -921,7 +925,7 @@ export async function getJobGapAction(
     // The real hiring company behind a JobDigger/open-market posting — but only
     // when 8vance AFFIRMATIVELY flags it displayable. Fail closed: an absent or
     // non-true `display_hiring_company_information` means we do NOT expose the
-    // employer (the intermediary, e.g. Tjellens, hasn't cleared it), and the UI
+    // employer (the intermediary, e.g. Recruiter X, hasn't cleared it), and the UI
     // falls back to the generic "JobDigger" label via employerLabel.
     hiringCompany:
       extended &&
@@ -942,10 +946,20 @@ export async function getJobGapAction(
       typeof extended?.description === 'string'
         ? htmlToText(extended.description) || null
         : null,
-    // Link to the vacancy. Prefer the reconstructed READABLE career-page URL
-    // (tjellens.nl/vacature/<jobId>-<slug>/) when the host supports it; else the
-    // best posting/apply URL 8vance gives.
-    url: extendedVacancyUrl(extended, jobId) ?? jobPostingUrl(extended),
+    // Link to the vacancy — always the ORIGINAL EMPLOYER posting, never the
+    // 8vance portal unless nothing else exists. Priority:
+    //   1. web_link — the documented TRUE original posting (JobDigger /
+    //      open-market feeds → the real employer/source site). Preferred for
+    //      EVERY host: it's the actual vacancy, and it beats the host-specific
+    //      reconstruction which is keyed on the 8vance jobId and can 404 when
+    //      the source site keys its permalink on a different id.
+    //   2. readable career-WP reconstruction (recruiter-x.nl/vacature/<jobId>-<slug>/
+    //      and any host in READABLE_VACANCY_HOSTS) — only when web_link is absent,
+    //      for career-WP hosts whose public_url would otherwise redirect to the
+    //      homepage.
+    //   3. jobPostingUrl — public_url / other source originals … apply_url
+    //      (8vance portal) dead-last, then null (link hidden).
+    url: webLink ?? extendedVacancyUrl(extended, jobId) ?? jobPostingUrl(extended),
     // True only when NEITHER the direct skill rows NOR the gap-analysis fallback
     // yielded any skills → the breakdown can't show a real gap; UI labels it.
     approximate,

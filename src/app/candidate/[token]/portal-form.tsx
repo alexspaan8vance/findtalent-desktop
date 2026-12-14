@@ -10,8 +10,8 @@
  * candidate strictly by token, updates it, syncs to 8vance and runs the match.
  */
 
-import { useMemo, useState, useTransition } from 'react';
-import { useTranslations } from 'next-intl';
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { useLocale, useTranslations } from 'next-intl';
 
 import {
   submitPortalOnboardingAction,
@@ -19,6 +19,12 @@ import {
   deletePortalCandidateAction,
 } from '@/app/app/candidates/actions';
 import {
+  searchPortalSkillsAction,
+  resolvePortalSkillNamesAction,
+  type PortalSkillHit,
+} from './actions';
+import {
+  Autocomplete,
   ContractTypePicker,
   PreferenceControls,
   SkillList,
@@ -363,6 +369,7 @@ function PortalSeededForm({
   seed: SeedProfile;
 }) {
   const t = useTranslations('candidates');
+  const uiLocale = useLocale();
   const [pending, startTransition] = useTransition();
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -372,6 +379,55 @@ function PortalSeededForm({
   const [email, setEmail] = useState(seed.email);
   const [phone, setPhone] = useState(seed.phone);
   const [skills, setSkills] = useState<SkillRow[]>(seed.skills);
+
+  // The page seeds skill labels as `#<id>` offline placeholders (no taxonomy
+  // available at render). Reverse-resolve them to real names via the token-
+  // scoped server action so the candidate sees human skill labels, not ids.
+  // Best-effort: on failure the placeholders simply stay.
+  const resolvedNames = useRef(false);
+  useEffect(() => {
+    if (resolvedNames.current) return;
+    resolvedNames.current = true;
+    const ids = seed.skills
+      .filter((s) => /^#\d+$/.test(s.name))
+      .map((s) => s.id);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const map = await resolvePortalSkillNamesAction(token, ids);
+      if (cancelled || Object.keys(map).length === 0) return;
+      setSkills((prev) =>
+        prev.map((s) => (map[s.id] ? { ...s, name: map[s.id] } : s)),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // token + seed.skills are stable for the life of this form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  // Free-text skill autocomplete (same taxonomy the recruiter wizard uses),
+  // authorized by the portal token instead of a session.
+  const fetchSkill = useCallback(
+    async (q: string): Promise<PortalSkillHit[]> => {
+      const typed = q.trim();
+      if (typed.length < 2) return [];
+      return searchPortalSkillsAction(token, typed, uiLocale);
+    },
+    [token, uiLocale],
+  );
+
+  function addSkill(hit: PortalSkillHit | null) {
+    if (!hit) return;
+    setSkills((prev) =>
+      prev.some((s) => s.id === hit.id)
+        ? prev
+        : // Level 0 = UNKNOWN (candidate can tune the slider): the submit omits
+          // proficiency_id for it so 8vance applies its own default.
+          [...prev, { id: hit.id, name: hit.name, level: 0, must_have: false }],
+    );
+  }
   const [city, setCity] = useState(seed.location?.city ?? '');
   const [country, setCountry] = useState(seed.location?.country ?? '');
   const [contractTypes, setContractTypes] = useState<ContractType[]>(seed.contractTypes);
@@ -503,8 +559,23 @@ function PortalSeededForm({
             }
           />
         </div>
+        <div className="mt-3">
+          <Autocomplete<PortalSkillHit>
+            label={t('portalAddSkillLabel')}
+            placeholder={t('portalAddSkillPlaceholder')}
+            hint={t('portalAddSkillHint')}
+            selectedLabel=""
+            clearOnSelect
+            onSelect={addSkill}
+            fetcher={fetchSkill}
+            renderItem={(i) => i.name}
+            itemKey={(i) => String(i.id)}
+          />
+        </div>
         {skills.length < 3 ? (
-          <p className="mt-1 text-xs text-amber-600">{t('portalNeedMoreSkills')}</p>
+          <p role="alert" className="mt-2 text-xs text-amber-600">
+            {t('portalNeedMoreSkills')}
+          </p>
         ) : null}
       </div>
 

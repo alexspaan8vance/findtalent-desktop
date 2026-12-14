@@ -48,6 +48,16 @@ When we publish a new version, the app **checks on launch**, downloads it in the
 background, and asks to **restart to install** — one click. You can also just
 download the newer `.exe` from Releases.
 
+**macOS:** the app is not signed with an Apple Developer certificate, and macOS
+only installs automatic updates for signed apps. On a Mac you update by hand:
+1. Quit FindTalent.
+2. Download the newest `FindTalent-x.y.z-arm64.dmg` from Releases.
+3. Open it and drag **FindTalent** to Applications → **Replace**.
+4. First open of the new version: right-click → Open → Open.
+
+Your data (`~/Library/Application Support/FindTalent/`) is kept. Database
+updates are applied automatically on the first start of the new version.
+
 ## Build it yourself (optional)
 Requires Node 20+.
 ```bash

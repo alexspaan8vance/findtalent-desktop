@@ -16,9 +16,22 @@
  *     `skill_id` (quirk #2 / gap #4).
  */
 
-/** OAuth2 client_credentials response. */
+/**
+ * OAuth2 client_credentials response.
+ *
+ * MATCH-26858 made `/auth/token/client/` OAuth2-compliant: ACC already returns
+ * `{access_token, token_type, expires_in, scope}` while PROD still returns the
+ * legacy `{access, refresh}` until fix version 2026.28 ships. Both fields are
+ * optional here; callers must read `access_token ?? access`.
+ */
 export interface TokenResponse {
-  access: string;
+  access_token?: string;
+  token_type?: string;
+  expires_in?: number;
+  scope?: string;
+  /** Legacy PROD field — removed once 2026.28 is live everywhere. */
+  access?: string;
+  /** Legacy PROD field; the OAuth2 shape mints fresh instead of refreshing. */
   refresh?: string;
 }
 
@@ -314,6 +327,33 @@ export interface TalentCreatePayload {
    * a talent with no linked function_name is invisible to project shortlists.
    */
   functionNameId?: number;
+  /**
+   * 2D-taxonomy classification for this talent (role + field of work).
+   *
+   * Only meaningful on a company whose 8vance admin runs the 2D taxonomy —
+   * `EIGHTVANCE_COMPANY_ID` currently points at a 1D tenant, so nothing here
+   * sets it today. It exists because the axis lives on the functional-area row
+   * and nowhere else: a 2D job carries a `role_field_of_work` into the match
+   * and a talent without one brings nothing to that half. Measured on 8vance
+   * ACC 2026-08-19, adding the row moved identical talents from 48.0 to 81.5
+   * on one vacancy (and +0.5 on another — it is not a reliable score lever,
+   * but its absence is a real gap).
+   *
+   * Resolve via `resources.resolveRoleFieldOfWork(title)`. The ids MUST stay
+   * nested under this object when posted; passing them flat beside
+   * `function_name_id` — the shape 8vance's own MCP tooling documents —
+   * answers HTTP 500.
+   */
+  roleFieldOfWork?: TalentRoleFieldOfWork;
+}
+
+/** 2D-taxonomy payload as the functional-area endpoint accepts it. */
+export interface TalentRoleFieldOfWork {
+  classifier_input?: string;
+  role_ids: number[];
+  field_of_work_ids: number[];
+  top_field_of_work_id: number;
+  specialisation_by_fow_ids?: Record<string, number[]>;
 }
 
 /**

@@ -115,7 +115,7 @@ interface Ctx {
 
 async function seed(opts: { status?: string } = {}): Promise<Ctx> {
   const org = await prisma.organization.create({
-    data: { name: 'Org ' + Math.random().toString(36).slice(2, 8) },
+    data: { name: 'Org ' + Math.random().toString(36).slice(2, 8) , creditsBalance: 10 },
   });
   const tenant = await prisma.tenant.create({
     data: {
@@ -132,7 +132,6 @@ async function seed(opts: { status?: string } = {}): Promise<Ctx> {
   const user = await prisma.user.create({
     data: {
       email: `u-${Math.random().toString(36).slice(2, 8)}@t.local`,
-      creditsBalance: 10,
       organizationId: org.id,
       memberships: { create: { organizationId: org.id, role: 'OWNER' } },
     },
@@ -250,8 +249,8 @@ describe('ingestApplicationsForProject', () => {
 
     // Ledger untouched — no credit transaction, balance unchanged.
     expect(await prisma.creditTransaction.count()).toBe(0);
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userId } });
-    expect(user.creditsBalance).toBe(10);
+    const team = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId } });
+    expect(team.creditsBalance).toBe(10);
     // No exclusivity lock for a free application reveal.
     expect(await prisma.revealLock.count()).toBe(0);
   });

@@ -12,6 +12,7 @@ import { getLocale, getTranslations } from 'next-intl/server';
 
 import { requireUser } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/db';
+import { billingForUser } from '@/lib/billing';
 import { getOrCreateUserOrg } from '@/lib/org';
 import { availableCredits } from '@/lib/credits';
 import { formatDate } from '@/lib/format-date';
@@ -73,7 +74,14 @@ function StatusBadge({ status, label }: { status: string; label: string }) {
 
 function statusLabelKey(
   status: string
-): 'statusReady' | 'statusMatching' | 'statusFailed' | 'statusPending' {
+):
+  | 'statusReady'
+  | 'statusMatching'
+  | 'statusFailed'
+  | 'statusPartial'
+  | 'statusPending'
+  | 'statusArchived'
+  | 'statusClosed' {
   switch (status) {
     case 'READY':
       return 'statusReady';
@@ -81,6 +89,12 @@ function statusLabelKey(
       return 'statusMatching';
     case 'FAILED':
       return 'statusFailed';
+    case 'PARTIAL':
+      return 'statusPartial';
+    case 'ARCHIVED':
+      return 'statusArchived';
+    case 'CLOSED':
+      return 'statusClosed';
     default:
       return 'statusPending';
   }
@@ -103,10 +117,7 @@ export default async function DashboardPage(): Promise<React.ReactElement> {
 
   const [user, activeProjects, totalReveals, revealsThisPeriod, revealTx, recentReveals, recentProjects] =
     await Promise.all([
-      prisma.user.findUniqueOrThrow({
-        where: { id: session.id },
-        select: { creditsBalance: true, purchasedCredits: true },
-      }),
+      billingForUser(session.id),
       prisma.project.count({
         where: { ...projectWhere, status: { in: ['DRAFT', 'MATCHING', 'READY'] } },
       }),

@@ -77,6 +77,7 @@ export default async function EditProjectPage({
       skillsJson: true,
       languagesJson: true,
       educationLevel: true,
+      minYearsExperience: true,
       pools: {
         select: { tenantId: true },
         orderBy: { id: 'asc' },
@@ -122,6 +123,7 @@ export default async function EditProjectPage({
       name: l.name ?? '',
     })),
     educationLevel: project.educationLevel,
+    minYearsExperience: project.minYearsExperience ?? 0,
   };
 
   return (

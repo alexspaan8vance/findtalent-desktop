@@ -14,6 +14,45 @@ import { CUSTOMER, login, expectNoPIIInBody } from './helpers';
  * faking; mirrors ci.yml gating the live E2E job on the secret being present.
  */
 const LIVE_8VANCE = process.env.E2E_LIVE_8VANCE === '1';
+
+/**
+ * ALWAYS-ON slice: the project wizard's first step is pure app logic — the pool
+ * list comes from the DB (`/api/tenants/list` → the two seeded tenants), and the
+ * step-0 → step-1 gating is client-side. None of it needs live 8vance, so this
+ * block runs on EVERY PR (incl. forks with no secrets) and asserts the wizard
+ * actually loads + gates correctly. The live match happy-path below stays
+ * opt-in behind E2E_LIVE_8VANCE.
+ */
+test.describe('Project wizard — pool step (no live 8vance)', () => {
+  test('renders the seeded pools and gates Continue on a selection', async ({ page }) => {
+    test.setTimeout(60_000);
+    await login(page, CUSTOMER);
+    await page.goto('/app/projects/new');
+
+    // Both seeded pools (IVTA + demo-pool) are listed from the DB — no 8vance.
+    const ivtaCheckbox = page.getByRole('checkbox', { name: /ivta/i }).first();
+    await expect(ivtaCheckbox).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('checkbox', { name: /demo/i }).first()).toBeVisible();
+
+    // Step-0 gate: with nothing selected, Continue is disabled; selecting a pool
+    // enables it. This exercises the wizard's client-side validation deterministically.
+    const continueBtn = page.getByRole('button', { name: /doorgaan|continue/i });
+    await expect(continueBtn).toBeVisible();
+    await expect(continueBtn).toBeDisabled();
+
+    await ivtaCheckbox.check();
+    await expect(ivtaCheckbox).toBeChecked();
+    await expect(continueBtn).toBeEnabled({ timeout: 10_000 });
+
+    // Advancing lands on the role step (title field) — proves nav works without
+    // any 8vance call yet (ref-data autocomplete only fires on typing).
+    await continueBtn.click();
+    await expect(page.getByLabel(/project ?title|projecttitel|titel/i)).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+});
+
 test.describe.serial('Project flow (real 8vance match)', () => {
   test.skip(!LIVE_8VANCE, 'live 8vance IVTA creds not configured (set E2E_LIVE_8VANCE=1 to run)');
   test('customer creates a multi-step project against the IVTA pool', async ({ page }) => {

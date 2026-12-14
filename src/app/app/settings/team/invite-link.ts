@@ -9,7 +9,9 @@
  * `organizationId`. Surfaced to the UI so an owner can copy-paste it when the
  * deploy has no email configured. Same shape the invite email uses.
  */
+import { env } from '@/lib/env';
+
 export function buildInviteLink(email: string): string {
-  const base = process.env.NEXTAUTH_URL ?? '';
+  const base = env.NEXTAUTH_URL ?? '';
   return `${base}/signup?email=${encodeURIComponent(email)}`;
 }

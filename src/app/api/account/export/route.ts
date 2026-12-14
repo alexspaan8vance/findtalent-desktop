@@ -17,9 +17,10 @@ export async function GET() {
       name: true,
       role: true,
       createdAt: true,
-      creditsBalance: true,
-      purchasedCredits: true,
-      creditsPeriodEnd: true,
+      organization: {
+        // Credits horen bij de organisatie; nemen we mee als teamsaldo.
+        select: { creditsBalance: true, purchasedCredits: true, creditsPeriodEnd: true },
+      },
       projects: {
         select: {
           id: true,

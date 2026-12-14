@@ -1,4 +1,5 @@
 import { grantCredits } from '../src/lib/credits';
+import { getOrCreateUserOrg } from '../src/lib/org';
 import { prisma } from '../src/lib/db';
 
 /**
@@ -30,13 +31,15 @@ async function main() {
     console.error(`no user with email ${email}`);
     process.exit(1);
   }
-  await grantCredits(user.id, amount, 'script:grant-credits', 'ADMIN_ADJUST', 'subscription');
-  const after = await prisma.user.findUniqueOrThrow({
-    where: { id: user.id },
-    select: { email: true, creditsBalance: true, purchasedCredits: true },
+  // Credits horen bij de organisatie van deze gebruiker, niet bij de persoon.
+  const organizationId = await getOrCreateUserOrg(user.id);
+  await grantCredits(organizationId, amount, 'script:grant-credits', 'ADMIN_ADJUST', 'subscription');
+  const after = await prisma.organization.findUniqueOrThrow({
+    where: { id: organizationId },
+    select: { name: true, creditsBalance: true, purchasedCredits: true },
   });
   console.log(
-    `granted ${amount} to ${after.email}; creditsBalance=${after.creditsBalance} purchasedCredits=${after.purchasedCredits}`,
+    `granted ${amount} to team "${after.name}" (${email}); creditsBalance=${after.creditsBalance} purchasedCredits=${after.purchasedCredits}`,
   );
   await prisma.$disconnect();
 }

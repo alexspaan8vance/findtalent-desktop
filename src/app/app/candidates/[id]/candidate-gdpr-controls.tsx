@@ -6,38 +6,50 @@
  *   - Delete candidate (GDPR Art.17): confirm-gated hard delete, then routes
  *     back to the candidates list.
  *
- * Both hit the org-guarded API routes under /api/candidates/[id]/. Mirrors the
- * existing zinc button styling used across the candidate UI.
+ * Both hit the org-guarded API routes under /api/candidates/[id]/. Destructive
+ * delete is gated behind the shared danger confirm dialog; results surface via
+ * the shared toast stack (ToastProvider is mounted in src/app/app/layout.tsx).
  */
 
-import { useState, useTransition } from 'react';
+import { useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslations } from 'next-intl';
+import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useToast } from '@/components/ui/toast';
 
 export function CandidateGdprControls({ candidateId }: { candidateId: string }) {
   const t = useTranslations('candidates');
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { confirm, dialog } = useConfirm();
+  const toast = useToast();
 
   function exportData() {
     // Anchor-style download; the route sets content-disposition: attachment.
     window.location.href = `/api/candidates/${candidateId}/export`;
+    toast.success(t('exportStarted'));
   }
 
-  function doDelete() {
-    setError(null);
+  async function onDeleteClick() {
+    const ok = await confirm({
+      title: t('deleteDialogTitle'),
+      body: t('deleteDialogBody'),
+      confirmLabel: t('deleteConfirmYes'),
+      cancelLabel: t('deleteCancel'),
+      danger: true,
+    });
+    if (!ok) return;
     startTransition(async () => {
       const res = await fetch(`/api/candidates/${candidateId}/delete`, {
         method: 'POST',
       });
       if (res.ok) {
+        toast.success(t('deleteSuccess'));
         router.push('/app/candidates');
         router.refresh();
         return;
       }
-      setError(t('deleteError'));
+      toast.error(t('deleteError'));
     });
   }
 
@@ -51,37 +63,16 @@ export function CandidateGdprControls({ candidateId }: { candidateId: string }) 
         >
           {t('exportData')}
         </button>
-        {!confirming ? (
-          <button
-            type="button"
-            onClick={() => setConfirming(true)}
-            className="rounded-lg border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50"
-          >
-            {t('deleteCandidate')}
-          </button>
-        ) : (
-          <span className="flex items-center gap-2">
-            <span className="text-xs text-zinc-700">{t('deleteConfirm')}</span>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={doDelete}
-              className="rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-40"
-            >
-              {pending ? t('deleteWorking') : t('deleteConfirmYes')}
-            </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => setConfirming(false)}
-              className="text-xs text-zinc-500 hover:text-zinc-700"
-            >
-              {t('deleteCancel')}
-            </button>
-          </span>
-        )}
+        <button
+          type="button"
+          disabled={pending}
+          onClick={onDeleteClick}
+          className="rounded-lg border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40"
+        >
+          {pending ? t('deleteWorking') : t('deleteCandidate')}
+        </button>
       </div>
-      {error ? <p className="text-xs text-red-600">{error}</p> : null}
+      {dialog}
     </div>
   );
 }

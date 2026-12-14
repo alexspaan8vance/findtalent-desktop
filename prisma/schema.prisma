@@ -112,21 +112,10 @@ model User {
   // GDPR Art.7: timestamp the user accepted Terms/Privacy + data processing at
   // signup (affirmative consent, audit proof). Null = legacy/not-yet-consented.
   consentGivenAt     DateTime?
-  // One Stripe customer per user. Unique so a second checkout can't attach a
-  // duplicate customer and the webhook's customer→user lookup is unambiguous.
-  // Nullable (users without billing) — NULLs stay distinct under the unique idx.
-  stripeCustomerId   String?   @unique
-  currentPlanId      String?
-  // Subscription credits: reset to plan.creditsPerPeriod every period
-  // (use-it-or-lose-it). Granted on invoice.paid.
-  creditsBalance     Int       @default(0)
-  // Purchased pack credits: bought via credit-pack checkout, never reset,
-  // roll over indefinitely. Total spendable = creditsBalance + purchasedCredits.
-  purchasedCredits   Int       @default(0)
-  creditsPeriodEnd   DateTime?
-  // Stripe subscription lifecycle: 'active' (default when no sub) | 'past_due'
-  // | 'canceled'. Drives a soft access gate (block new reveals when past_due).
-  subscriptionStatus String?   @default("active")
+  // Facturatie hoort bij de ORGANISATIE, niet bij de persoon — zie
+  // Organization hieronder. Projecten, shortlists en onthullingen zijn al
+  // teamgedeeld (een collega hergebruikt een reveal gratis), dus een
+  // persoonlijk abonnement meet alleen wie als eerste klikt.
   createdAt          DateTime  @default(now())
   lastLoginAt        DateTime?
 
@@ -162,9 +151,27 @@ model Organization {
   // once stage-change automations are wired). Owner-toggleable; default on.
   confirmStageMoves Boolean @default(true)
 
+  // ---- Facturatie (verhuisd van User op 2026-09-01) ----
+  // Eén Stripe-klant per organisatie. Unique zodat een tweede checkout geen
+  // dubbele klant kan aanhaken en de webhook-lookup eenduidig blijft.
+  stripeCustomerId     String?   @unique
+  currentPlanId        String?
+  // Abonnementscredits: elke periode terug naar plan.creditsPerPeriod
+  // (op = op). Toegekend bij invoice.paid.
+  creditsBalance       Int       @default(0)
+  // Losgekochte credits: nooit gereset, rollen door. Totaal besteedbaar =
+  // creditsBalance + purchasedCredits.
+  purchasedCredits     Int       @default(0)
+  creditsPeriodEnd     DateTime?
+  // 'active' (standaard zonder abonnement) | 'past_due' | 'canceled'.
+  subscriptionStatus   String?   @default("active")
+  // Wanneer de "kies een abonnement"-banner voor het laatst is weggeklikt.
+  planNudgeDismissedAt DateTime?
+
   members        OrganizationMember[]
   primaryUsers   User[]               @relation("OrgPrimaryMembers")
   projects       Project[]
+  creditTx       CreditTransaction[]
   pipelineStages PipelineStage[]
   emailTemplates EmailTemplate[]
 }
@@ -201,6 +208,10 @@ model Project {
   skillsJson        Json
   languagesJson     Json
   educationLevel    String?
+  // Minimum jaren ervaring uit de wizard (null/0 = geen eis). Opgeslagen zodat
+  // een rerun of saved-search dezelfde vacature-criteria opbouwt als bij het
+  // aanmaken; anders klopt de vingerafdruk niet meer en valt de eis weg.
+  minYearsExperience Int?
   status            ProjectStatus @default(DRAFT)
   createdAt         DateTime      @default(now())
   lastMatchedAt     DateTime?
@@ -226,6 +237,11 @@ model ProjectPool {
   eightvanceJobId  Int?
   eightvanceTaskId String?
   status           ProjectStatus @default(DRAFT)
+  // Vingerafdruk van de criteria waarmee de 8vance-vacature is aangemaakt.
+  // Klopt hij nog, dan hergebruikt de sync die vacature en matcht alleen
+  // opnieuw; anders komt er een verse. Voorkomt dat elke opslag — ook een
+  // zonder wijziging — een extra vacature tussen die van de klant legt.
+  criteriaFingerprint String?
   lastMatchedAt    DateTime?
   // When this pool most recently ENTERED the MATCHING state (unlike
   // lastMatchedAt, which only updates on success). Lets a stale-sweep recover a
@@ -419,7 +435,11 @@ model Plan {
 
 model CreditTransaction {
   id        String       @id @default(cuid())
+  // Wie de mutatie deed. Blijft staan voor toerekening ("wie onthulde deze
+  // kandidaat"), maar het saldo hangt aan de organisatie hieronder.
   userId    String
+  // Eigenaar van het saldo. Nullable voor rijen van vóór de verhuizing.
+  organizationId String?
   delta     Int
   reason    CreditReason
   refId     String?
@@ -431,9 +451,11 @@ model CreditTransaction {
   idempotencyKey String?  @unique
   createdAt DateTime     @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+  @@index([organizationId, createdAt])
 }
 
 model SavedSearch {

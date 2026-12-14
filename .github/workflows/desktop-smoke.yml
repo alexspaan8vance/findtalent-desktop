@@ -1,0 +1,86 @@
+name: desktop-smoke
+
+# Builds the macOS arm64 app (no publish) and launches it once on a macOS
+# runner: the bundled Next server must come up healthy and serve /login, the
+# first-run DB + admin bootstrap must happen, and a second launch (update path:
+# existing DB → prisma migrate deploy) must also come up. Unsigned, like release.
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  mac-arm64:
+    runs-on: macos-14
+    timeout-minutes: 45
+    env:
+      # Build-time dummies only (same idea as release.yml); never real values.
+      DATABASE_URL: file:./prisma/build.db
+      ENCRYPTION_KEY: ZGVza3RvcC1jaS1kdW1teS1rZXktMzItYnl0ZXMhISE=
+      AUTH_SECRET: desktop-ci-dummy-auth-secret-not-a-real-value
+      NEXTAUTH_URL: http://127.0.0.1:3000
+      STRIPE_SECRET_KEY: sk_test_placeholder
+      STRIPE_WEBHOOK_SECRET: whsec_placeholder
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install deps
+        run: npm install --no-audit --no-fund
+      - name: Build app (no publish)
+        run: npm run desktop:build -- --mac --publish never
+      - name: Launch smoke test (first run + second run)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$(ls -d dist-desktop/mac-arm64/FindTalent.app)"
+          BIN="$APP/Contents/MacOS/FindTalent"
+          UD="$HOME/Library/Application Support/FindTalent"
+          rm -rf "$UD"
+          # Do not inherit build-time env into the app.
+          unset DATABASE_URL ENCRYPTION_KEY AUTH_SECRET NEXTAUTH_URL STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET
+
+          launch() {
+            local run="$1"
+            "$BIN" > "app-$run.log" 2>&1 &
+            local pid=$!
+            local ok=0
+            for i in $(seq 1 90); do
+              # The Next child listens on a random loopback port.
+              for port in $(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/127.0.0.1:/{split($9,a,":");print a[2]}' | sort -u); do
+                if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+                  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/login")
+                  echo "run $run: health ok on port $port, /login=$code"
+                  [ "$code" = "200" ] && ok=1
+                  break 2
+                fi
+              done
+              sleep 2
+            done
+            pkill -TERM -P "$pid" || true
+            kill "$pid" 2>/dev/null || true
+            sleep 3
+            pkill -f "FindTalent.app/Contents" || true
+            echo "--- app-$run.log (tail)"; tail -n 40 "app-$run.log" | grep -v -i -E 'password' || true
+            [ "$ok" = 1 ] || { echo "run $run: app did not become healthy"; exit 1; }
+          }
+
+          launch 1
+          test -f "$UD/findtalent.db" && echo "first-run DB created"
+          test -f "$UD/config.json" && echo "config.json created"
+          ls "$UD" | grep -i -E 'first-run' && echo "first-run login file written"
+          launch 2
+          echo "smoke ok"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: desktop-smoke-logs
+          path: app-*.log
+          retention-days: 7

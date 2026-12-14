@@ -86,6 +86,3 @@ _*.cjs
 # Python bytecode (stray local dirs, e.g. under services/ — the v2match
 # service itself lives on the chore/v2match-parked branch, not main)
 __pycache__/
-
-# electron-builder output
-/dist-desktop

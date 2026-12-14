@@ -135,10 +135,10 @@ should return `{"ok":true,"ran":N,...}`.
 All branding comes from env. Change without rebuilding:
 
 ```sh
-BRAND_NAME="Ukraine2Work Talent"
+BRAND_NAME="Acme Talent"
 BRAND_PRIMARY_COLOR="#1f6feb"
 BRAND_LOGO_URL="https://cdn.yourcompany.nl/logo.svg"
-BRAND_SUPPORT_EMAIL="hello@ukraine2work.nl"
+BRAND_SUPPORT_EMAIL="hello@example.com"
 ```
 
 Then `docker compose restart findtalent` (or systemctl restart).

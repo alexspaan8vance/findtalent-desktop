@@ -13,7 +13,12 @@ describe('canAccessCandidates', () => {
   it('CUSTOMER with the flag false may NOT (new signups)', () => {
     expect(canAccessCandidates({ role: 'CUSTOMER', candidatesEnabled: false })).toBe(false);
   });
-  it('legacy session (flag undefined) is grandfathered → may', () => {
-    expect(canAccessCandidates({ role: 'CUSTOMER' })).toBe(true);
+  it('missing flag is NOT a grant — fail closed', () => {
+    // Used to be grandfathered ("only an explicit false blocks"), which meant a
+    // pre-migration JWT or any partial `select` that dropped the field silently
+    // handed out candidate access. A missing grant is not a grant; the cost is
+    // that an old session loses access until it signs in again.
+    expect(canAccessCandidates({ role: 'CUSTOMER' })).toBe(false);
+    expect(canAccessCandidates({ role: 'CUSTOMER', candidatesEnabled: undefined })).toBe(false);
   });
 });

@@ -62,11 +62,11 @@
   },
   "auth": {
     "loginTitle": "Log in",
-    "loginSubtitle": "Welcome back.",
+    "loginSubtitle": "Welcome back. Sign in to your employer account.",
     "loginNoAccount": "New here?",
     "loginCreateAccount": "Create an account",
-    "signupTitle": "Create your account",
-    "signupSubtitle": "Sign up to start matching anonymously with talents.",
+    "signupTitle": "Create an employer account",
+    "signupSubtitle": "Create an employer account to match anonymously with talent. Use your company email address.",
     "signupExistingAccount": "Already have an account?",
     "signupClosedTitle": "Sign-up is disabled",
     "signupClosedBody": "Sign-up is disabled — ask an administrator for an account.",
@@ -80,6 +80,12 @@
     "verifyDonePickPlan": "Your account is now active. Next: pick a plan to start matching.",
     "verifyDoneSignIn": "Your account is now active. You can now sign in.",
     "verifyContinue": "Continue",
+    "verifyWrongAccount": "Wrong account?",
+    "verifyStartOver": "Start over",
+    "verifyInvalidTitle": "Verification link invalid",
+    "verifyInvalidExpired": "This link has expired. Sign up again to get a fresh one.",
+    "verifyInvalidUsed": "This link has already been used or is no longer valid. Already confirmed? Just sign in.",
+    "verifySignUp": "Sign up",
     "forgotTitle": "Forgot password",
     "forgotSubtitle": "Enter your email and we'll send you a reset link.",
     "forgotSubmit": "Send reset link",
@@ -101,7 +107,34 @@
     "consentTerms": "Terms",
     "consentAnd": "and",
     "consentPrivacy": "Privacy Policy",
-    "consentSuffix": ", and consent to the processing of my data."
+    "consentSuffix": ", and consent to the processing of my data.",
+    "passwordLabel": "Password",
+    "loginSubmit": "Log in",
+    "loginSubmitting": "Signing in…",
+    "loginVerifiedBanner": "Account created. Log in to get started.",
+    "loginResetBanner": "Password changed. Log in with your new password.",
+    "signupSubmit": "Create account",
+    "signupSubmitting": "Creating account…",
+    "signupAllowedDomains": "Only {domains} email addresses.",
+    "passwordMismatch": "Passwords do not match.",
+    "showPassword": "Show",
+    "hidePassword": "Hide",
+    "loginUnverified": "Your email address hasn't been verified yet. Check your inbox or resend the verification email below.",
+    "resendPrompt": "Didn't get the email? Resend it.",
+    "resendEmailLabel": "Email address",
+    "resendSubmit": "Resend verification email",
+    "resendSending": "Sending…",
+    "resendDone": "If an unverified account exists for that address, we've sent a new verification link.",
+    "verifyConfirmTitle": "Confirm your email address",
+    "verifyConfirmBody": "Click the button to activate your account. This is the last step.",
+    "verifyConfirmCta": "Confirm email address",
+    "verifyInvalidSignIn": "Go to sign in",
+    "verifyInvalidResend": "Request a new link",
+    "roleEmployerBadge": "For employers",
+    "roleTalentPrompt": "Looking for work yourself?",
+    "roleTalentLink": "Go to the talent platform",
+    "signupConsumerMail": "Use your company email address. Personal addresses (such as Gmail, Hotmail or iCloud) cannot create an account here.",
+    "signupConsumerMailTalent": "Looking for work yourself? You belong on the talent platform:"
   },
   "app": {
     "navProjects": "Projects",
@@ -120,7 +153,11 @@
     "lowCreditsTitle": "Low on credits.",
     "lowCreditsBody": "You have {count} credit(s) left.",
     "lowCreditsCta": "Top up",
-    "lowCreditsDismiss": "Dismiss"
+    "lowCreditsDismiss": "Dismiss",
+    "planNudgeTitle": "No plan yet.",
+    "planNudgeBody": "Posting vacancies stays free. You only need a plan to reveal a candidate's contact details.",
+    "planNudgeCta": "View the plans",
+    "planNudgeDismiss": "Dismiss notice"
   },
   "projects": {
     "title": "Your projects",
@@ -333,7 +370,11 @@
     "revealedByTeam": "Revealed by a teammate",
     "outreachNotRevealed": "Reveal this candidate before contacting them.",
     "outreachError": "Could not record outreach. Please try again.",
-    "errPastDue": "Subscription past due. Update your payment method to reveal candidates."
+    "errPastDue": "Subscription past due. Update your payment method to reveal candidates.",
+    "confirmBalance": "Uses 1 credit — {count} left.",
+    "confirmCta": "Reveal",
+    "confirmCancel": "Cancel",
+    "revealed": "Candidate revealed."
   },
   "settings": {
     "account": "Account",
@@ -398,7 +439,8 @@
     "badgeNew": "New",
     "genericLabel": "Notification",
     "newMatchDetail": "{count, plural, one {# new candidate} other {# new candidates}} for {project}",
-    "newMatchDetailCandidate": "{count, plural, one {# new job} other {# new jobs}} for {candidate}"
+    "newMatchDetailCandidate": "{count, plural, one {# new job} other {# new jobs}} for {candidate}",
+    "markRead": "Mark read"
   },
   "talent": {
     "eyebrow": "Candidate",
@@ -493,12 +535,16 @@
     "unavailable": "Payments are currently unavailable. Please try again later or contact support.",
     "subscribe": "Subscribe",
     "notAvailable": "Not yet available",
+    "skipAria": "Close and continue without a plan",
+    "skipLink": "Continue without a plan",
+    "skipHint": "Posting vacancies is free. You only need a plan to reveal a candidate's contact details.",
     "revealsPerPeriodOne": "{count} reveal per period",
     "revealsPerPeriodOther": "{count} reveals per period",
     "extraTitle": "Need extra reveals?",
     "extraBody": "Top up your credit balance any time at €{price} per reveal.",
     "quantity": "Quantity",
-    "buyCredits": "Buy credits"
+    "buyCredits": "Buy credits",
+    "processing": "Processing…"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -626,6 +672,7 @@
     "errSelf": "You can't invite yourself.",
     "errNotFound": "Member not found.",
     "errLastOwner": "You can't remove the last owner.",
+    "errSeatLimit": "You have reached the number of team members your plan allows. Upgrade to add more colleagues.",
     "errInternal": "Something went wrong. Please try again."
   },
   "emailTemplates": {
@@ -789,6 +836,8 @@
     "summaryTravel": "Max travel",
     "summaryTravelHeuristic": "~{km} km (by education level)",
     "summaryTravelEdu": "~{km} km / ~{min} min by {mode} (education level)",
+    "travelMode_car": "car",
+    "travelMode_bike": "bike",
     "summaryHoursUnit": "hrs/week",
     "summaryYes": "Yes",
     "dataCheckTitle": "Profile check",
@@ -815,6 +864,8 @@
     "error_invalid": "Some fields look off. Please review your input.",
     "error_no_tenant": "Please select a valid pool.",
     "error_internal": "Something went wrong. Please try again.",
+    "error_token": "This link has expired or is invalid. Ask your recruiter for a new one.",
+    "error_rate_limited": "Too many attempts. Please wait a moment and try again.",
     "portalTitle": "Complete your profile",
     "portalSubtitle": "Confirm your details and preferences, and we'll find matching jobs.",
     "portalSkillsHint": "Adjust your level or remove skills that don't fit.",
@@ -946,7 +997,14 @@
     "bulkImportError": "Import failed",
     "bulkConfirmAll": "Import {count, plural, one {# talent} other {# talents}}? Runs in the background.",
     "bulkConfirmYes": "Yes, import",
-    "bulkCancel": "Cancel"
+    "bulkCancel": "Cancel",
+    "deleteDialogTitle": "Delete candidate?",
+    "deleteDialogBody": "This permanently deletes the candidate and all their data (GDPR Art.17). This cannot be undone.",
+    "deleteSuccess": "Candidate deleted.",
+    "exportStarted": "Export started — your download will begin shortly.",
+    "portalAddSkillLabel": "Add a skill",
+    "portalAddSkillPlaceholder": "Search skills…",
+    "portalAddSkillHint": "Type to search and add at least 3 skills."
   },
   "apply": {
     "heading": "Register with {pool}",
@@ -971,7 +1029,10 @@
     "errorRateLimited": "Too many submissions in a row. Please try again in a minute.",
     "errorNoPool": "This registration link is no longer valid.",
     "errorInvalid": "Please check your details and try again.",
-    "errorInternal": "Something went wrong. Please try again."
+    "errorInternal": "Something went wrong. Please try again.",
+    "errorNameRequired": "Please enter your name.",
+    "errorEmailInvalid": "Please enter a valid email address.",
+    "errorConsentRequired": "Please tick the consent box to continue."
   },
   "candidateMatch": {
     "eyebrow": "Job match",
@@ -1315,6 +1376,10 @@
     "confirmDoneBody": "Your email is now {email}.",
     "confirmBack": "Back to security"
   },
+  "feedback": {
+    "buttonAriaLabel": "Give feedback",
+    "messagePlaceholder": "What's wrong, or what would you like changed? Describe it as concretely as possible."
+  },
   "credits": {
     "title": "Credit ledger",
     "subtitle": "All your credit transactions.",
@@ -1343,7 +1408,9 @@
     "tryAgain": "Try again",
     "goHome": "Back home",
     "backToProjects": "Back to projects",
-    "reference": "Reference: {digest}"
+    "reference": "Reference: {digest}",
+    "notFoundTitle": "Page not found",
+    "notFoundBody": "This page doesn't exist (anymore). Check the link or return to the homepage."
   },
   "adminCompanies": {
     "defaultPool": {

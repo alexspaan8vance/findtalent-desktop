@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { billingForUser } from '@/lib/billing';
 import { getTranslations } from 'next-intl/server';
 
 import { prisma } from '@/lib/db';
@@ -8,19 +9,19 @@ import { availableCredits } from '@/lib/credits';
 export default async function SettingsPage() {
   const user = await requireUser();
   const t = await getTranslations('settings');
-  const fresh = await prisma.user.findUniqueOrThrow({
-    where: { id: user.id },
-    select: {
-      email: true,
-      name: true,
-      role: true,
-      creditsBalance: true,
-      purchasedCredits: true,
-      creditsPeriodEnd: true,
-      currentPlanId: true,
-      stripeCustomerId: true,
-    },
+  const [persoon, billing] = await Promise.all([
+    prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { email: true, name: true, role: true },
+    }),
+    billingForUser(user.id),
+  ]);
+  const stripeKlant = await prisma.organization.findUniqueOrThrow({
+    where: { id: billing.organizationId },
+    select: { stripeCustomerId: true },
   });
+  // Eén object zodat de rest van de pagina ongewijzigd blijft lezen.
+  const fresh = { ...persoon, ...billing, stripeCustomerId: stripeKlant.stripeCustomerId };
 
   const plan = fresh.currentPlanId
     ? await prisma.plan.findUnique({ where: { id: fresh.currentPlanId } })

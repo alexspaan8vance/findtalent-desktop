@@ -52,6 +52,12 @@ export interface StoredProfile {
 
 /** Live snapshot subset the component renders (already normalized). */
 export interface LiveProfile {
+  /**
+   * Live free-text "about me" bio (8vance `about_me`). Preferred over the
+   * stored fallback when present — a synced talent read through the pool page
+   * carries its live bio here even though `stored.about` is null.
+   */
+  about?: string | null;
   skills: LiveSkill[];
   education: LiveEducation[];
   experience: LiveExperience[];
@@ -274,11 +280,15 @@ export function CandidateProfile({
     ? [location.city, location.region, location.country].filter(Boolean).join(', ')
     : null;
   const hasContact = !!stored.email || !!stored.phone;
+  // Prefer the live bio (present on a pool read-through where stored.about is
+  // null); fall back to the stored profileJson value.
+  const about =
+    (typeof live.about === 'string' && live.about.trim() ? live.about : null) ?? stored.about;
 
   return (
     <div className="space-y-6 text-sm">
-      {stored.about && <Section title={labels.about}>
-        <p className="leading-relaxed">{stored.about}</p>
+      {about && <Section title={labels.about}>
+        <p className="leading-relaxed">{about}</p>
       </Section>}
 
       {hasSkills && (

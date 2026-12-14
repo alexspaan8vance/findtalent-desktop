@@ -44,6 +44,7 @@ export default async function TeamSettingsPage(): Promise<React.ReactElement> {
     self: t('errSelf'),
     not_found: t('errNotFound'),
     last_owner: t('errLastOwner'),
+    seat_limit: t('errSeatLimit'),
     internal: t('errInternal'),
   };
 

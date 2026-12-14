@@ -66,6 +66,9 @@ mac:
   # payload afterPack copies in) gets a valid seal. Without it Apple Silicon
   # reports a downloaded build as "damaged" instead of "unidentified developer".
   identity: "-"
+  # Hardened runtime only matters for notarisation; with an ad-hoc signature it
+  # needs extra entitlements or library validation can block launch.
+  hardenedRuntime: false
   # icon: desktop/build/icon.icns
 dmg:
   writeUpdateInfo: false

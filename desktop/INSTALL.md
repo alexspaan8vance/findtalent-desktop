@@ -13,15 +13,18 @@ local database, your own 8vance credentials, no server to manage.
 
 New versions **auto-update** on launch (see below).
 
-## Install on macOS
-1. Download the latest **`FindTalent-x.y.z.dmg`** (or `-mac.zip`) from
+## Install on macOS (Apple Silicon: M1/M2/M3/M4)
+1. Download the latest **`FindTalent-x.y.z-arm64.dmg`** from
    [Releases](https://github.com/alexspaan8vance/findtalent-desktop/releases).
-   Pick the build for your chip — **Apple Silicon** (M1/M2/M3/M4) or **Intel**.
 2. Open the `.dmg` → drag **FindTalent** to Applications.
-3. First open: macOS blocks unsigned apps → **right-click the app → Open →
-   Open** (only needed the first time).
-4. Same first-run: a one-time admin login appears; then Admin → add your 8vance
-   pool. Data lives in `~/Library/Application Support/FindTalent/`.
+3. First open: the app is not notarised by Apple, so macOS blocks it once.
+   - macOS 15 (Sequoia) or newer: open the app, click **Done**, then go to
+     **System Settings → Privacy & Security**, scroll down and click
+     **Open Anyway** next to FindTalent → confirm.
+   - macOS 14 or older: **right-click the app → Open → Open**.
+4. First run: a window shows your **one-time admin login** (email +
+   password). Write it down. Then Admin → Talent pools → Add pool with your
+   8vance credentials. Data lives in `~/Library/Application Support/FindTalent/`.
 
 ## Install (alternative — portable, no installer)
 Prefer not to run an installer? Download **`FindTalent-x.y.z-win.zip`** from
@@ -53,7 +56,7 @@ only installs automatic updates for signed apps. On a Mac you update by hand:
 1. Quit FindTalent.
 2. Download the newest `FindTalent-x.y.z-arm64.dmg` from Releases.
 3. Open it and drag **FindTalent** to Applications → **Replace**.
-4. First open of the new version: right-click → Open → Open.
+4. First open of the new version: allow it once, as in step 3 of the install.
 
 Your data (`~/Library/Application Support/FindTalent/`) is kept. Database
 updates are applied automatically on the first start of the new version.

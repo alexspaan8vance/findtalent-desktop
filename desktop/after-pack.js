@@ -20,7 +20,55 @@ function copy(src, dest) {
     return;
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.cpSync(src, dest, { recursive: true, dereference: true });
+  // Keep relative symlinks as-is (the Next standalone has a few, e.g.
+  // .next/node_modules/@prisma/client-<hash> -> ../../../node_modules/...).
+  // Without verbatimSymlinks Node rewrites them to ABSOLUTE build-machine paths,
+  // which break on the user's machine and make macOS codesign reject the bundle.
+  fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+}
+
+/**
+ * Runtime dependency closure of top-level packages (hoisted npm layout):
+ * dependencies + optionalDependencies that are installed. A nested
+ * node_modules inside a package is copied along with that package.
+ */
+function depClosure(projectRoot, roots) {
+  const seen = new Set();
+  const queue = [...roots];
+  while (queue.length) {
+    const name = queue.shift();
+    if (seen.has(name)) continue;
+    const pj = path.join(projectRoot, 'node_modules', name, 'package.json');
+    if (!fs.existsSync(pj)) continue; // optional dep not installed on this OS
+    seen.add(name);
+    const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+    for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
+      const nested = path.join(projectRoot, 'node_modules', name, 'node_modules', dep);
+      if (!fs.existsSync(nested)) queue.push(dep); // nested copies travel with the parent
+    }
+  }
+  return [...seen].sort();
+}
+
+/** Every symlink in the payload must be relative and stay inside it. */
+function assertSymlinksInside(root) {
+  const bad = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) {
+        const target = fs.readlinkSync(p);
+        const resolved = path.resolve(path.dirname(p), target);
+        if (path.isAbsolute(target) || !resolved.startsWith(root + path.sep) || !fs.existsSync(resolved)) {
+          bad.push(`${path.relative(root, p)} -> ${target}`);
+        }
+      } else if (ent.isDirectory()) {
+        walk(p);
+      }
+    }
+  };
+  walk(root);
+  if (bad.length) throw new Error(`[after-pack] symlinks escaping the payload:\n  ${bad.join('\n  ')}`);
 }
 
 exports.default = async function afterPack(context) {
@@ -48,13 +96,16 @@ exports.default = async function afterPack(context) {
     ['desktop/template.db', 'desktop/template.db'],
     ['desktop/main.js', 'desktop/main.js'],
     ['desktop/preload.js', 'desktop/preload.js'],
-    ['node_modules/prisma', 'node_modules/prisma'],
-    ['node_modules/@prisma/engines', 'node_modules/@prisma/engines'],
-    // scripts/desktop-bootstrap.js hashes the first-run password with bcryptjs
-    // (pure JS, no deps); Next bundles it into server chunks, so it is not in
-    // the standalone node_modules.
-    ['node_modules/bcryptjs', 'node_modules/bcryptjs'],
   ];
+  // The prisma CLI (+ schema engine) applies NEW migrations on app update, and
+  // scripts/desktop-bootstrap.js hashes the first-run password with bcryptjs
+  // (Next bundles bcryptjs into server chunks, so the standalone lacks it).
+  // Ship their full dependency closure: copying only node_modules/prisma and
+  // @prisma/engines (v0.1.6) left out @prisma/debug & co, so `migrate deploy`
+  // crashed and an updated app silently kept the OLD schema.
+  for (const name of depClosure(projectRoot, ['prisma', 'bcryptjs'])) {
+    items.push([`node_modules/${name}`, `node_modules/${name}`]);
+  }
   for (const [from, to] of items) {
     copy(path.join(projectRoot, from), path.join(appRoot, to));
   }
@@ -66,7 +117,10 @@ exports.default = async function afterPack(context) {
     path.join(appRoot, 'desktop/template.db'),
     path.join(appRoot, 'scripts/desktop-bootstrap.js'),
     path.join(appRoot, 'node_modules/bcryptjs'),
+    path.join(appRoot, 'node_modules/prisma/build/index.js'),
+    path.join(appRoot, 'node_modules/@prisma/engines'),
   ];
+  assertSymlinksInside(appRoot);
   const missing = mustExist.filter((p) => !fs.existsSync(p));
   if (missing.length) {
     throw new Error(`[after-pack] payload incomplete:\n  ${missing.join('\n  ')}`);

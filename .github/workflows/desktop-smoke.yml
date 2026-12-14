@@ -119,8 +119,17 @@ jobs:
             ps -axo pid,ppid,command | grep -i "[F]indTalent" | cut -c1-160
             ls -la "$UD" 2>&1
             [ -n "$APPPORT" ] || { echo "run $run: no healthy server under the .app process"; tail -n 60 "$OUT/app-$run.log" | grep -v -i password; return 1; }
-            local srv; srv=$(descendants "$APPPID" | xargs -I{} ps -o command= -p {} | grep -c "Contents/Resources/app/.next/standalone/server.js")
-            [ "$srv" -ge 1 ] || { echo "run $run: server is not the one inside the .app"; return 1; }
+            # Next renames its process title to "next-server", so check the
+            # listening process's working dir (main.js spawns it with
+            # cwd = <app>/Contents/Resources/app/.next/standalone).
+            local lpid cwd
+            lpid=$(lsof -nP -t -iTCP:"$APPPORT" -sTCP:LISTEN | head -1)
+            cwd=$(lsof -a -p "$lpid" -d cwd -Fn | sed -n 's/^n//p')
+            echo "run $run: listening pid=$lpid cwd=$cwd"
+            case "$cwd" in
+              "$APP/Contents/Resources/app/.next/standalone") ;;
+              *) echo "run $run: server is not the one inside the .app"; return 1;;
+            esac
             code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$APPPORT/login")
             echo "run $run: health ok, /login=$code, server runs from inside FindTalent.app"
             [ "$code" = 200 ]

@@ -205,6 +205,95 @@ describe('syncProjectToVance', () => {
     expect(after.pools[0].status).toBe('MATCHING');
   });
 
+  it('maakt GEEN nieuwe vacature als de criteria ongewijzigd zijn', async () => {
+    // Kern van de vingerafdruk: eerst een echte sync (die maakt de vacature en
+    // legt de afdruk vast), daarna nog een keer zonder iets te wijzigen.
+    jobCreateMock.mockResolvedValueOnce({ id: 8100, title: 't' });
+    matchStartMock.mockResolvedValueOnce({ mode: 'async', taskId: 'task-1' });
+    const project = await createProject({ skillCount: 4 });
+    await syncProjectToVance(project.id);
+    expect(jobCreateMock).toHaveBeenCalledTimes(1);
+
+    const na1 = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+    expect(na1.criteriaFingerprint).toBeTruthy();
+
+    // Tweede ronde: niets gewijzigd, dus hergebruiken.
+    jobCreateMock.mockClear();
+    matchStartMock.mockResolvedValueOnce({ mode: 'async', taskId: 'task-2' });
+    await syncProjectToVance(project.id);
+
+    expect(jobCreateMock).not.toHaveBeenCalled();
+    expect(matchStartMock).toHaveBeenLastCalledWith(8100, ['test_source']);
+    const na2 = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+    expect(na2.eightvanceJobId).toBe(8100);
+    expect(na2.criteriaFingerprint).toBe(na1.criteriaFingerprint);
+  });
+
+  it('maakt WEL een nieuwe vacature als de criteria wijzigen', async () => {
+    jobCreateMock.mockResolvedValueOnce({ id: 8200, title: 't' });
+    matchStartMock.mockResolvedValueOnce({ mode: 'async', taskId: 'task-1' });
+    const project = await createProject({ skillCount: 4 });
+    await syncProjectToVance(project.id);
+    const na1 = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+
+    // Titel wijzigen — die zit in de payload en dus in de afdruk.
+    await prisma.project.update({ where: { id: project.id }, data: { title: 'een andere titel' } });
+
+    jobCreateMock.mockClear();
+    jobCreateMock.mockResolvedValueOnce({ id: 8201, title: 'een andere titel' });
+    matchStartMock.mockResolvedValueOnce({ mode: 'async', taskId: 'task-2' });
+    await syncProjectToVance(project.id);
+
+    expect(jobCreateMock).toHaveBeenCalledTimes(1);
+    const na2 = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+    expect(na2.eightvanceJobId).toBe(8201);
+    expect(na2.criteriaFingerprint).not.toBe(na1.criteriaFingerprint);
+  });
+
+  it('hergebruikt een vacature van vóór de vingerafdruk bij een rerun, zonder afdruk vast te leggen', async () => {
+    // Legacy pool: wel een jobId, geen afdruk. Onbekend met welke criteria die
+    // vacature is gemaakt — dus geen afdruk van de huidige payload stempelen.
+    matchStartMock.mockResolvedValue({ mode: 'async', taskId: 't' });
+    const project = await createProject({ skillCount: 4, eightvanceJobId: 7777 });
+    await syncProjectToVance(project.id);
+
+    expect(jobCreateMock).not.toHaveBeenCalled();
+    expect(matchStartMock).toHaveBeenLastCalledWith(7777, ['test_source']);
+    const pool = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+    expect(pool.eightvanceJobId).toBe(7777);
+    expect(pool.criteriaFingerprint).toBeNull();
+  });
+
+  it('behoudt min-jaren bij een rerun: geen nieuwe vacature, eis blijft staan', async () => {
+    matchStartMock.mockResolvedValue({ mode: 'async', taskId: 't' });
+    jobCreateMock.mockResolvedValueOnce({ id: 9001, title: 't' });
+    const project = await createProject({ skillCount: 4 });
+    // Zoals de create-action: min-jaren op het project én als optie.
+    await prisma.project.update({ where: { id: project.id }, data: { minYearsExperience: 5 } });
+    await syncProjectToVance(project.id, { minYearsExperience: 5 });
+    const eerste = jobCreateMock.mock.calls[0][0] as { skills: { experience?: number }[] };
+    expect(eerste.skills.every((s) => s.experience === 5)).toBe(true);
+
+    // Rerun / saved-search: zonder opties.
+    await syncProjectToVance(project.id);
+    expect(jobCreateMock).toHaveBeenCalledTimes(1);
+    const pool = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+    expect(pool.eightvanceJobId).toBe(9001);
+  });
+
+  it('een verse vacature na een criteriawijziging neemt de opgeslagen min-jaren mee', async () => {
+    matchStartMock.mockResolvedValue({ mode: 'async', taskId: 't' });
+    jobCreateMock.mockResolvedValueOnce({ id: 9101, title: 't' }).mockResolvedValueOnce({ id: 9102, title: 't' });
+    const project = await createProject({ skillCount: 4 });
+    await prisma.project.update({ where: { id: project.id }, data: { minYearsExperience: 3 } });
+    await syncProjectToVance(project.id);
+    await prisma.project.update({ where: { id: project.id }, data: { title: 'andere titel' } });
+    await syncProjectToVance(project.id);
+    expect(jobCreateMock).toHaveBeenCalledTimes(2);
+    const tweede = jobCreateMock.mock.calls[1][0] as { skills: { experience?: number }[] };
+    expect(tweede.skills.every((s) => s.experience === 3)).toBe(true);
+  });
+
   it('stamps matchStartedAt when a pool enters MATCHING', async () => {
     jobCreateMock.mockResolvedValueOnce({ id: 5555, title: 't' });
     matchStartMock.mockResolvedValueOnce({ mode: 'async', taskId: 'task-x' });

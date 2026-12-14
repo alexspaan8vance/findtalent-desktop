@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { useFormatter, useTranslations } from 'next-intl';
 
+import { isHttpUrl } from '@/lib/text/html-to-text';
 import type { RevealedTalent } from '@/lib/anonymize/types';
 import type { OutreachActionResult } from './actions';
 
@@ -131,7 +132,7 @@ export function RevealedCard({
         />
       </dl>
 
-      {talent.cv_url && (
+      {isHttpUrl(talent.cv_url) && (
         <div className="mt-4">
           <a
             href={talent.cv_url}

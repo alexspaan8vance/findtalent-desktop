@@ -12,6 +12,7 @@
  */
 
 import { prisma } from '@/lib/db';
+import { env } from '@/lib/env';
 import { hydrateMatchesForProject } from '@/lib/match/hydrate';
 import { syncProjectToVance } from '@/lib/eightvance/job-sync';
 import { notify } from '@/lib/notifications/deliver';
@@ -19,7 +20,7 @@ import type { AnonymizedTalent } from '@/lib/anonymize/types';
 
 const BRAND_NAME = process.env.BRAND_NAME ?? 'FindTalent';
 const BRAND_COLOR = process.env.BRAND_PRIMARY_COLOR ?? '#0f172a';
-const BASE_URL = process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+const BASE_URL = env.NEXTAUTH_URL ?? 'http://localhost:3000';
 
 export interface RunResult {
   savedSearchId: string;

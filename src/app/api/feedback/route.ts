@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireUser } from '@/lib/auth-helpers';
 import { forwardFeedback } from '@/lib/feedback';
+import { csrfCheck } from '@/lib/csrf';
+import { consumeCvRate, cvRateKey } from '@/lib/candidate/cv-ratelimit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,7 +21,23 @@ function clip(v: unknown, max: number): string | null {
 }
 
 export async function POST(req: Request) {
+  // CSRF: this is a mutating, cookie-authed route — enforce the Origin allowlist
+  // like every other mutating /api handler before touching the DB.
+  const csrf = csrfCheck(req);
+  if (csrf) return csrf;
+
   const user = await requireUser();
+
+  // Bound how often one identity can persist feedback rows (each may carry a
+  // ~3MB screenshot). Own namespace so it never shares budget with the CV
+  // endpoints, but reuses the same sliding-window limiter infra.
+  const rate = await consumeCvRate(`fb:${cvRateKey({ userId: user.id })}`);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: 'rate_limited' },
+      { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } },
+    );
+  }
 
   let body: Record<string, unknown>;
   try {

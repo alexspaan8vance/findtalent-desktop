@@ -97,6 +97,22 @@ export type ConsumeResult =
   | { ok: true; email: string }
   | { ok: false; reason: 'not_found' | 'expired' };
 
+/**
+ * READ-ONLY token check. Use this on GET; `consumeSignupToken` only on POST.
+ *
+ * Mail security gateways, link previews and browser prefetch all fetch links
+ * in an email before a human ever clicks them. A GET that consumes the token
+ * therefore burns it seconds after signup and shows the real recipient
+ * "invalid or already used" — observed in production on 2026-08-22, where two
+ * accounts were marked verified 10 and 13 seconds after they were created.
+ */
+export async function peekSignupToken(token: string): Promise<ConsumeResult> {
+  const row = await prisma.verificationToken.findUnique({ where: { token } });
+  if (!row) return { ok: false, reason: 'not_found' };
+  if (row.expires.getTime() < Date.now()) return { ok: false, reason: 'expired' };
+  return { ok: true, email: row.identifier };
+}
+
 export async function consumeSignupToken(token: string): Promise<ConsumeResult> {
   const row = await prisma.verificationToken.findUnique({ where: { token } });
   if (!row) return { ok: false, reason: 'not_found' };

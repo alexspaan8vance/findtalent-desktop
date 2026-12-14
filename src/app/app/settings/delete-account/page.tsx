@@ -2,7 +2,13 @@ import { deleteAccountAction, exportAccountAction } from './actions';
 
 export const metadata = { title: 'Delete account' };
 
-export default function DeleteAccountPage() {
+export default async function DeleteAccountPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ error?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : undefined;
+  const confirmMismatch = sp?.error === 'confirm';
   return (
     <div className="mx-auto max-w-xl space-y-8">
       <h1 className="text-2xl font-semibold text-zinc-900">Account export &amp; deletion</h1>
@@ -33,6 +39,11 @@ export default function DeleteAccountPage() {
           Permanently delete your account, projects, and reveal records. This cannot be
           undone. Audit log entries are retained in anonymized form.
         </p>
+        {confirmMismatch ? (
+          <p className="mt-3 rounded-md border border-rose-300 bg-white px-3 py-2 text-sm text-rose-800" role="alert">
+            The confirmation text does not match. Type DELETE exactly to confirm.
+          </p>
+        ) : null}
         <form action={deleteAccountAction} className="mt-4">
           <label className="block text-xs text-rose-800">
             Type DELETE to confirm

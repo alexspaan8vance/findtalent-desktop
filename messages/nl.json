@@ -62,11 +62,11 @@
   },
   "auth": {
     "loginTitle": "Inloggen",
-    "loginSubtitle": "Welkom terug.",
+    "loginSubtitle": "Welkom terug. Log in op je werkgeversaccount.",
     "loginNoAccount": "Nieuw hier?",
     "loginCreateAccount": "Maak een account aan",
-    "signupTitle": "Maak je account aan",
-    "signupSubtitle": "Meld je aan om anoniem te matchen met talent.",
+    "signupTitle": "Maak een werkgeversaccount",
+    "signupSubtitle": "Maak een werkgeversaccount om anoniem te matchen met talent. Gebruik het e-mailadres van je bedrijf.",
     "signupExistingAccount": "Heb je al een account?",
     "signupClosedTitle": "Registratie is uitgeschakeld",
     "signupClosedBody": "Registratie is uitgeschakeld — vraag een beheerder om een account.",
@@ -80,6 +80,12 @@
     "verifyDonePickPlan": "Je account is nu actief. Volgende: kies een plan om te beginnen met matchen.",
     "verifyDoneSignIn": "Je account is nu actief. Je kunt nu inloggen.",
     "verifyContinue": "Doorgaan",
+    "verifyWrongAccount": "Verkeerd account?",
+    "verifyStartOver": "Opnieuw beginnen",
+    "verifyInvalidTitle": "Verificatielink ongeldig",
+    "verifyInvalidExpired": "Deze link is verlopen. Meld je opnieuw aan voor een nieuwe.",
+    "verifyInvalidUsed": "Deze link is al gebruikt of niet meer geldig. Ben je al bevestigd? Log dan gewoon in.",
+    "verifySignUp": "Aanmelden",
     "forgotTitle": "Wachtwoord vergeten",
     "forgotSubtitle": "Vul je e-mailadres in en we sturen je een resetlink.",
     "forgotSubmit": "Stuur resetlink",
@@ -101,7 +107,34 @@
     "consentTerms": "Algemene voorwaarden",
     "consentAnd": "en het",
     "consentPrivacy": "Privacybeleid",
-    "consentSuffix": ", en ga akkoord met de verwerking van mijn gegevens."
+    "consentSuffix": ", en ga akkoord met de verwerking van mijn gegevens.",
+    "passwordLabel": "Wachtwoord",
+    "loginSubmit": "Inloggen",
+    "loginSubmitting": "Bezig met inloggen…",
+    "loginVerifiedBanner": "Account aangemaakt. Log in om te beginnen.",
+    "loginResetBanner": "Wachtwoord gewijzigd. Log in met je nieuwe wachtwoord.",
+    "signupSubmit": "Account aanmaken",
+    "signupSubmitting": "Account aanmaken…",
+    "signupAllowedDomains": "Alleen {domains} e-mailadressen.",
+    "passwordMismatch": "Wachtwoorden komen niet overeen.",
+    "showPassword": "Toon",
+    "hidePassword": "Verberg",
+    "loginUnverified": "Je e-mailadres is nog niet geverifieerd. Controleer je inbox of stuur de verificatiemail hieronder opnieuw.",
+    "resendPrompt": "Geen e-mail ontvangen? Stuur opnieuw.",
+    "resendEmailLabel": "E-mailadres",
+    "resendSubmit": "Verificatiemail opnieuw versturen",
+    "resendSending": "Bezig met versturen…",
+    "resendDone": "Als er een niet-geverifieerd account met dat adres bestaat, hebben we een nieuwe verificatielink verstuurd.",
+    "verifyConfirmTitle": "Bevestig je e-mailadres",
+    "verifyConfirmBody": "Klik op de knop om je account te activeren. Dit is de laatste stap.",
+    "verifyConfirmCta": "E-mailadres bevestigen",
+    "verifyInvalidSignIn": "Naar inloggen",
+    "verifyInvalidResend": "Nieuwe link aanvragen",
+    "roleEmployerBadge": "Voor werkgevers",
+    "roleTalentPrompt": "Zoek je zelf werk?",
+    "roleTalentLink": "Ga naar het talentplatform",
+    "signupConsumerMail": "Gebruik het e-mailadres van je bedrijf. Persoonlijke adressen (zoals Gmail, Hotmail of iCloud) kunnen hier geen account aanmaken.",
+    "signupConsumerMailTalent": "Zoek je zelf werk? Dan hoor je op het talentplatform:"
   },
   "app": {
     "navProjects": "Projecten",
@@ -120,7 +153,11 @@
     "lowCreditsTitle": "Bijna geen credits.",
     "lowCreditsBody": "Je hebt nog {count} credit(s) over.",
     "lowCreditsCta": "Credits bijkopen",
-    "lowCreditsDismiss": "Sluiten"
+    "lowCreditsDismiss": "Sluiten",
+    "planNudgeTitle": "Nog geen abonnement.",
+    "planNudgeBody": "Vacatures plaatsen blijft gratis. Een abonnement heb je alleen nodig om de contactgegevens van een kandidaat te onthullen.",
+    "planNudgeCta": "Bekijk de abonnementen",
+    "planNudgeDismiss": "Melding sluiten"
   },
   "projects": {
     "title": "Jouw projecten",
@@ -333,7 +370,11 @@
     "revealedByTeam": "Onthuld door teamlid",
     "outreachNotRevealed": "Onthul deze kandidaat eerst voordat je hem/haar benadert.",
     "outreachError": "Benadering kon niet worden vastgelegd. Probeer het opnieuw.",
-    "errPastDue": "Abonnement verlopen. Werk je betaalmethode bij om kandidaten te onthullen."
+    "errPastDue": "Abonnement verlopen. Werk je betaalmethode bij om kandidaten te onthullen.",
+    "confirmBalance": "Kost 1 credit — nog {count} over.",
+    "confirmCta": "Onthullen",
+    "confirmCancel": "Annuleren",
+    "revealed": "Kandidaat onthuld."
   },
   "settings": {
     "account": "Account",
@@ -398,7 +439,8 @@
     "badgeNew": "Nieuw",
     "genericLabel": "Melding",
     "newMatchDetail": "{count, plural, one {# nieuwe kandidaat} other {# nieuwe kandidaten}} voor {project}",
-    "newMatchDetailCandidate": "{count, plural, one {# nieuwe vacature} other {# nieuwe vacatures}} voor {candidate}"
+    "newMatchDetailCandidate": "{count, plural, one {# nieuwe vacature} other {# nieuwe vacatures}} voor {candidate}",
+    "markRead": "Markeer gelezen"
   },
   "talent": {
     "eyebrow": "Kandidaat",
@@ -493,12 +535,16 @@
     "unavailable": "Betalen is op dit moment niet beschikbaar. Probeer het later opnieuw of neem contact op met support.",
     "subscribe": "Abonneren",
     "notAvailable": "Nog niet beschikbaar",
+    "skipAria": "Sluiten en doorgaan zonder abonnement",
+    "skipLink": "Doorgaan zonder abonnement",
+    "skipHint": "Vacatures plaatsen is gratis. Een abonnement heb je alleen nodig om de contactgegevens van een kandidaat te onthullen.",
     "revealsPerPeriodOne": "{count} onthulling per periode",
     "revealsPerPeriodOther": "{count} onthullingen per periode",
     "extraTitle": "Extra onthullingen nodig?",
     "extraBody": "Top je creditsaldo wanneer je wilt aan voor €{price} per onthulling.",
     "quantity": "Aantal",
-    "buyCredits": "Credits kopen"
+    "buyCredits": "Credits kopen",
+    "processing": "Bezig…"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -626,6 +672,7 @@
     "errSelf": "Je kunt jezelf niet uitnodigen.",
     "errNotFound": "Lid niet gevonden.",
     "errLastOwner": "Je kunt de laatste eigenaar niet verwijderen.",
+    "errSeatLimit": "Je zit aan het maximum aantal teamleden van je abonnement. Rond een abonnement af of kies een groter pakket om meer collega’s toe te voegen.",
     "errInternal": "Er ging iets mis. Probeer het opnieuw."
   },
   "emailTemplates": {
@@ -789,6 +836,8 @@
     "summaryTravel": "Max. reisafstand",
     "summaryTravelHeuristic": "~{km} km (o.b.v. opleidingsniveau)",
     "summaryTravelEdu": "~{km} km / ~{min} min met {mode} (opleidingsniveau)",
+    "travelMode_car": "de auto",
+    "travelMode_bike": "de fiets",
     "summaryHoursUnit": "uur/week",
     "summaryYes": "Ja",
     "dataCheckTitle": "Profielcheck",
@@ -815,6 +864,8 @@
     "error_invalid": "Sommige velden kloppen niet. Controleer je invoer.",
     "error_no_tenant": "Kies een geldige pool.",
     "error_internal": "Er ging iets mis. Probeer het opnieuw.",
+    "error_token": "Deze link is verlopen of ongeldig. Vraag je recruiter om een nieuwe.",
+    "error_rate_limited": "Te veel pogingen. Wacht even en probeer het opnieuw.",
     "portalTitle": "Rond je profiel af",
     "portalSubtitle": "Controleer je gegevens en voorkeuren, dan zoeken we passende vacatures.",
     "portalSkillsHint": "Pas je niveau aan of verwijder vaardigheden die niet kloppen.",
@@ -946,7 +997,14 @@
     "bulkImportError": "Importeren mislukt",
     "bulkConfirmAll": "{count, plural, one {# talent} other {# talenten}} importeren? Dit draait op de achtergrond.",
     "bulkConfirmYes": "Ja, importeren",
-    "bulkCancel": "Annuleren"
+    "bulkCancel": "Annuleren",
+    "deleteDialogTitle": "Kandidaat verwijderen?",
+    "deleteDialogBody": "Hiermee worden de kandidaat en alle bijbehorende gegevens permanent verwijderd (AVG art.17). Dit kan niet ongedaan worden gemaakt.",
+    "deleteSuccess": "Kandidaat verwijderd.",
+    "exportStarted": "Export gestart — je download begint zo.",
+    "portalAddSkillLabel": "Vaardigheid toevoegen",
+    "portalAddSkillPlaceholder": "Vaardigheden zoeken…",
+    "portalAddSkillHint": "Typ om te zoeken en voeg minimaal 3 vaardigheden toe."
   },
   "apply": {
     "heading": "Meld je aan bij {pool}",
@@ -971,7 +1029,10 @@
     "errorRateLimited": "Te veel aanmeldingen achter elkaar. Probeer het over een minuut opnieuw.",
     "errorNoPool": "Deze registratielink is niet (meer) geldig.",
     "errorInvalid": "Controleer je gegevens en probeer het opnieuw.",
-    "errorInternal": "Er ging iets mis. Probeer het opnieuw."
+    "errorInternal": "Er ging iets mis. Probeer het opnieuw.",
+    "errorNameRequired": "Vul je naam in.",
+    "errorEmailInvalid": "Vul een geldig e-mailadres in.",
+    "errorConsentRequired": "Vink het toestemmingsvakje aan om verder te gaan."
   },
   "candidateMatch": {
     "eyebrow": "Vacaturematch",
@@ -1315,6 +1376,10 @@
     "confirmDoneBody": "Je e-mailadres is nu {email}.",
     "confirmBack": "Terug naar beveiliging"
   },
+  "feedback": {
+    "buttonAriaLabel": "Feedback geven",
+    "messagePlaceholder": "Wat is er mis of wat wil je anders? Beschrijf het zo concreet mogelijk."
+  },
   "credits": {
     "title": "Creditgeschiedenis",
     "subtitle": "Al je credittransacties.",
@@ -1343,7 +1408,9 @@
     "tryAgain": "Opnieuw proberen",
     "goHome": "Naar startpagina",
     "backToProjects": "Terug naar projecten",
-    "reference": "Referentie: {digest}"
+    "reference": "Referentie: {digest}",
+    "notFoundTitle": "Pagina niet gevonden",
+    "notFoundBody": "Deze pagina bestaat niet (meer). Controleer de link of ga terug naar de startpagina."
   },
   "adminCompanies": {
     "defaultPool": {

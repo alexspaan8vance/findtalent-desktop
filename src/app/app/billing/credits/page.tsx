@@ -32,7 +32,8 @@ export default async function CreditLedgerPage(): Promise<React.ReactElement> {
     minute: '2-digit',
   });
 
-  const reasonLabel = (reason: string): string => t(`reason.${reason}`) || reason;
+  const reasonLabel = (reason: string): string =>
+    t.has(`reason.${reason}`) ? t(`reason.${reason}`) : reason;
 
   return (
     <div className="space-y-8">

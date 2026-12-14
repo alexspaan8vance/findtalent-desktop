@@ -10,8 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DATABASE_URL: file:./prisma/ci.db
-      ENCRYPTION_KEY: ${{ secrets.CI_ENCRYPTION_KEY }}
-      AUTH_SECRET: ${{ secrets.CI_AUTH_SECRET }}
+      # findtalent-desktop (public) has no CI secrets: fall back to throwaway
+      # dummies (never a production value) so lint/test/build still run.
+      ENCRYPTION_KEY: ${{ secrets.CI_ENCRYPTION_KEY || 'ZGVza3RvcC1jaS1kdW1teS1rZXktMzItYnl0ZXMhISE=' }}
+      AUTH_SECRET: ${{ secrets.CI_AUTH_SECRET || 'desktop-ci-dummy-auth-secret-not-a-real-value' }}
       STRIPE_SECRET_KEY: sk_test_placeholder
       STRIPE_WEBHOOK_SECRET: whsec_placeholder
     steps:
@@ -38,7 +40,6 @@ jobs:
     needs: test
     env:
       DATABASE_URL: file:./e2e.db
-      ENCRYPTION_KEY: ${{ secrets.CI_ENCRYPTION_KEY }}
       AUTH_SECRET: ${{ secrets.CI_AUTH_SECRET }}
       NEXTAUTH_URL: http://localhost:3100
       EIGHTVANCE_CLIENT_ID: ${{ secrets.EIGHTVANCE_CLIENT_ID }}
@@ -52,17 +53,45 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npx prisma generate
-      - run: npx playwright install --with-deps chromium
-      - run: npm run e2e
+      # De 8vance-koppeling draait tegen de echte API. Ontbreken die secrets,
+      # dan slaat de job over in plaats van te falen op een misleidende
+      # "ENCRYPTION_KEY ontbreekt" — dat was het gevolg, niet de oorzaak.
+      - id: preflight
+        env:
+          CLIENT_ID: ${{ secrets.EIGHTVANCE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.EIGHTVANCE_CLIENT_SECRET }}
+          COMPANY_ID: ${{ secrets.EIGHTVANCE_COMPANY_ID }}
+          CI_ENCRYPTION_KEY: ${{ secrets.CI_ENCRYPTION_KEY }}
+        run: |
+          if [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$COMPANY_ID" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=e2e overgeslagen::EIGHTVANCE_* secrets ontbreken in deze repo."
+          fi
+          # Wegwerpsleutel voor de throwaway e2e-database; nooit een productiewaarde.
+          if [ -z "$CI_ENCRYPTION_KEY" ]; then
+            echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+          else
+            echo "ENCRYPTION_KEY=$CI_ENCRYPTION_KEY" >> "$GITHUB_ENV"
+          fi
+      - if: steps.preflight.outputs.ok == 'true'
+        run: npm ci
+      - if: steps.preflight.outputs.ok == 'true'
+        run: npx prisma generate
+      - if: steps.preflight.outputs.ok == 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.preflight.outputs.ok == 'true'
+        run: npm run e2e
         env:
           CI: true
+      # De artifact-upload mag de job niet rood maken als de opslagquota vol zit.
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.preflight.outputs.ok == 'true'
+        continue-on-error: true
         with:
           name: e2e-report
           path: |
             e2e-report
             e2e-screenshots
-          retention-days: 14
+          retention-days: 7

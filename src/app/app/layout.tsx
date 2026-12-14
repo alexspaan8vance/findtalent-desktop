@@ -1,13 +1,18 @@
 import Link from 'next/link';
+import { billingForUser } from '@/lib/billing';
 
 import { requireUser } from '@/lib/auth-helpers';
 import { canAccessCandidates } from '@/lib/access';
+import { isCandidateIntakeEnabled } from '@/lib/candidate-intake';
 import { prisma } from '@/lib/db';
 import { availableCredits, LOW_CREDITS_THRESHOLD } from '@/lib/credits';
+import { shouldShowPlanNudge } from '@/lib/plan-nudge';
+import { dismissPlanNudgeAction } from './plan-nudge-actions';
 import { getBrandConfig } from '@/lib/brand/config';
 import { getTranslations } from 'next-intl/server';
 import { LocaleSwitcher } from '@/components/locale-switcher';
 import { FeedbackWidget } from '@/components/feedback/feedback-widget';
+import { ToastProvider } from '@/components/ui/toast';
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
@@ -17,14 +22,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     prisma.notification.count({
       where: { userId: user.id, readAt: null },
     }),
-    prisma.user.findUnique({
-      where: { id: user.id },
-      select: { subscriptionStatus: true, creditsBalance: true, purchasedCredits: true },
-    }),
+    billingForUser(user.id),
   ]);
-  const isPastDue = billing?.subscriptionStatus === 'past_due';
-  const credits = billing ? availableCredits(billing) : 0;
-  const isLowCredits = !!billing && credits <= LOW_CREDITS_THRESHOLD;
+  const isPastDue = billing.subscriptionStatus === 'past_due';
+  const credits = availableCredits(billing);
+  const isLowCredits = credits <= LOW_CREDITS_THRESHOLD;
+  const showPlanNudge = shouldShowPlanNudge(billing);
   return (
     <div className="min-h-screen bg-zinc-50">
       <header className="border-b border-zinc-200 bg-white">
@@ -40,7 +43,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               <Link href="/app/projects" className="hover:text-zinc-950">
                 {t('navProjects')}
               </Link>
-              {canAccessCandidates(user) && (
+              {isCandidateIntakeEnabled() && canAccessCandidates(user) && (
                 <Link href="/app/candidates" className="hover:text-zinc-950">
                   {t('navCandidates')}
                 </Link>
@@ -88,6 +91,36 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           </div>
         </div>
       </header>
+      {showPlanNudge && (
+        // Herinnering dat er nog geen abonnement is. Anders dan de twee
+        // banners hieronder is het wegklikken hier NIET css-only: het moet
+        // een reload overleven en na het interval vanzelf terugkomen, dus de
+        // dismiss schrijft een timestamp weg via een server action. Een gewone
+        // form-post, zodat de layout een Server Component blijft.
+        <div className="mx-auto max-w-6xl px-6 pt-4">
+          <div
+            role="status"
+            className="flex items-start justify-between gap-4 rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-800"
+          >
+            <div>
+              <span className="font-medium">{t('planNudgeTitle')}</span>{' '}
+              <span>{t('planNudgeBody')}</span>{' '}
+              <Link href="/billing/choose-plan" className="font-medium underline">
+                {t('planNudgeCta')}
+              </Link>
+            </div>
+            <form action={dismissPlanNudgeAction}>
+              <button
+                type="submit"
+                aria-label={t('planNudgeDismiss')}
+                className="-mr-1 shrink-0 cursor-pointer rounded px-2 py-0.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+              >
+                &#10005;
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
       {isPastDue && (
         // Dismissible past_due banner. Dismissal is CSS-only (peer checkbox) so
         // the layout stays a Server Component with no extra client bundle: the
@@ -151,7 +184,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           </div>
         </div>
       )}
-      <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+      <ToastProvider>
+        <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+      </ToastProvider>
       <FeedbackWidget appVersion={process.env.APP_VERSION ?? undefined} />
     </div>
   );

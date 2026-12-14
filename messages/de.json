@@ -62,11 +62,11 @@
   },
   "auth": {
     "loginTitle": "Anmelden",
-    "loginSubtitle": "Willkommen zurück.",
+    "loginSubtitle": "Willkommen zurück. Melden Sie sich bei Ihrem Arbeitgeberkonto an.",
     "loginNoAccount": "Neu hier?",
     "loginCreateAccount": "Konto erstellen",
-    "signupTitle": "Konto erstellen",
-    "signupSubtitle": "Registrieren Sie sich, um anonym mit Talenten zu matchen.",
+    "signupTitle": "Arbeitgeberkonto erstellen",
+    "signupSubtitle": "Erstellen Sie ein Arbeitgeberkonto, um anonym mit Talenten zu matchen. Verwenden Sie Ihre Firmen-E-Mail-Adresse.",
     "signupExistingAccount": "Sie haben bereits ein Konto?",
     "signupClosedTitle": "Registrierung ist deaktiviert",
     "signupClosedBody": "Die Registrierung ist deaktiviert — bitten Sie einen Administrator um ein Konto.",
@@ -80,6 +80,12 @@
     "verifyDonePickPlan": "Ihr Konto ist jetzt aktiv. Als Nächstes: Wählen Sie einen Tarif, um mit dem Matching zu beginnen.",
     "verifyDoneSignIn": "Ihr Konto ist jetzt aktiv. Sie können sich nun anmelden.",
     "verifyContinue": "Weiter",
+    "verifyWrongAccount": "Falsches Konto?",
+    "verifyStartOver": "Von vorne beginnen",
+    "verifyInvalidTitle": "Bestätigungslink ungültig",
+    "verifyInvalidExpired": "Dieser Link ist abgelaufen. Melden Sie sich erneut an, um einen neuen zu erhalten.",
+    "verifyInvalidUsed": "Dieser Link wurde bereits verwendet oder ist nicht mehr gültig. Bereits bestätigt? Melden Sie sich einfach an.",
+    "verifySignUp": "Registrieren",
     "forgotTitle": "Passwort vergessen",
     "forgotSubtitle": "Gib deine E-Mail ein und wir senden dir einen Link zum Zurücksetzen.",
     "forgotSubmit": "Link senden",
@@ -101,7 +107,34 @@
     "consentTerms": "Nutzungsbedingungen",
     "consentAnd": "und die",
     "consentPrivacy": "Datenschutzerklärung",
-    "consentSuffix": " und stimme der Verarbeitung meiner Daten zu."
+    "consentSuffix": " und stimme der Verarbeitung meiner Daten zu.",
+    "passwordLabel": "Passwort",
+    "loginSubmit": "Anmelden",
+    "loginSubmitting": "Anmeldung…",
+    "loginVerifiedBanner": "Konto erstellt. Melden Sie sich an, um zu beginnen.",
+    "loginResetBanner": "Passwort geändert. Melden Sie sich mit Ihrem neuen Passwort an.",
+    "signupSubmit": "Konto erstellen",
+    "signupSubmitting": "Konto wird erstellt…",
+    "signupAllowedDomains": "Nur {domains} E-Mail-Adressen.",
+    "passwordMismatch": "Passwörter stimmen nicht überein.",
+    "showPassword": "Anzeigen",
+    "hidePassword": "Verbergen",
+    "loginUnverified": "Deine E-Mail-Adresse wurde noch nicht bestätigt. Prüfe dein Postfach oder sende die Bestätigungs-E-Mail unten erneut.",
+    "resendPrompt": "Keine E-Mail erhalten? Erneut senden.",
+    "resendEmailLabel": "E-Mail-Adresse",
+    "resendSubmit": "Bestätigungs-E-Mail erneut senden",
+    "resendSending": "Wird gesendet…",
+    "resendDone": "Falls für diese Adresse ein unbestätigtes Konto existiert, haben wir einen neuen Bestätigungslink gesendet.",
+    "verifyConfirmTitle": "Bestätigen Sie Ihre E-Mail-Adresse",
+    "verifyConfirmBody": "Klicken Sie auf die Schaltfläche, um Ihr Konto zu aktivieren. Das ist der letzte Schritt.",
+    "verifyConfirmCta": "E-Mail-Adresse bestätigen",
+    "verifyInvalidSignIn": "Zur Anmeldung",
+    "verifyInvalidResend": "Neuen Link anfordern",
+    "roleEmployerBadge": "Für Arbeitgeber",
+    "roleTalentPrompt": "Suchen Sie selbst Arbeit?",
+    "roleTalentLink": "Zur Talentplattform",
+    "signupConsumerMail": "Verwenden Sie Ihre Firmen-E-Mail-Adresse. Private Adressen (z. B. Gmail, Hotmail oder iCloud) können hier kein Konto erstellen.",
+    "signupConsumerMailTalent": "Suchen Sie selbst Arbeit? Dann gehören Sie auf die Talentplattform:"
   },
   "app": {
     "navProjects": "Projekte",
@@ -120,7 +153,11 @@
     "lowCreditsTitle": "Wenig Guthaben.",
     "lowCreditsBody": "Sie haben noch {count} Guthaben übrig.",
     "lowCreditsCta": "Aufladen",
-    "lowCreditsDismiss": "Schließen"
+    "lowCreditsDismiss": "Schließen",
+    "planNudgeTitle": "Noch kein Abo.",
+    "planNudgeBody": "Stellenanzeigen bleiben kostenlos. Ein Abo brauchen Sie nur, um die Kontaktdaten einer Kandidatin oder eines Kandidaten aufzudecken.",
+    "planNudgeCta": "Tarife ansehen",
+    "planNudgeDismiss": "Hinweis schließen"
   },
   "projects": {
     "title": "Ihre Projekte",
@@ -333,7 +370,11 @@
     "revealedByTeam": "Von einem Teammitglied aufgedeckt",
     "outreachNotRevealed": "Decken Sie diesen Kandidaten auf, bevor Sie ihn kontaktieren.",
     "outreachError": "Kontaktaufnahme konnte nicht erfasst werden. Bitte versuchen Sie es erneut.",
-    "errPastDue": "Abonnement überfällig. Aktualisieren Sie Ihre Zahlungsmethode, um Kandidaten aufzudecken."
+    "errPastDue": "Abonnement überfällig. Aktualisieren Sie Ihre Zahlungsmethode, um Kandidaten aufzudecken.",
+    "confirmBalance": "Kostet 1 Credit — noch {count} übrig.",
+    "confirmCta": "Aufdecken",
+    "confirmCancel": "Abbrechen",
+    "revealed": "Kandidat:in aufgedeckt."
   },
   "settings": {
     "account": "Konto",
@@ -398,7 +439,8 @@
     "badgeNew": "Neu",
     "genericLabel": "Benachrichtigung",
     "newMatchDetail": "{count, plural, one {# neuer Kandidat} other {# neue Kandidaten}} für {project}",
-    "newMatchDetailCandidate": "{count, plural, one {# neue Stelle} other {# neue Stellen}} für {candidate}"
+    "newMatchDetailCandidate": "{count, plural, one {# neue Stelle} other {# neue Stellen}} für {candidate}",
+    "markRead": "Als gelesen markieren"
   },
   "talent": {
     "eyebrow": "Kandidat",
@@ -493,12 +535,16 @@
     "unavailable": "Zahlungen sind derzeit nicht verfügbar. Bitte versuchen Sie es später erneut oder kontaktieren Sie den Support.",
     "subscribe": "Abonnieren",
     "notAvailable": "Noch nicht verfügbar",
+    "skipAria": "Schließen und ohne Abo fortfahren",
+    "skipLink": "Ohne Abo fortfahren",
+    "skipHint": "Stellenanzeigen zu veröffentlichen ist kostenlos. Ein Abo brauchen Sie nur, um die Kontaktdaten einer Kandidatin oder eines Kandidaten aufzudecken.",
     "revealsPerPeriodOne": "{count} Aufdeckung pro Periode",
     "revealsPerPeriodOther": "{count} Aufdeckungen pro Periode",
     "extraTitle": "Brauchen Sie zusätzliche Aufdeckungen?",
     "extraBody": "Laden Sie Ihr Guthaben jederzeit zu {price} € pro Aufdeckung auf.",
     "quantity": "Menge",
-    "buyCredits": "Guthaben kaufen"
+    "buyCredits": "Guthaben kaufen",
+    "processing": "Wird verarbeitet…"
   },
   "dashboard": {
     "title": "Dashboard",
@@ -626,6 +672,7 @@
     "errSelf": "Sie können sich nicht selbst einladen.",
     "errNotFound": "Mitglied nicht gefunden.",
     "errLastOwner": "Sie können den letzten Eigentümer nicht entfernen.",
+    "errSeatLimit": "Sie haben die maximale Anzahl an Teammitgliedern Ihres Tarifs erreicht. Wählen Sie einen größeren Tarif, um weitere Kolleginnen und Kollegen hinzuzufügen.",
     "errInternal": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut."
   },
   "emailTemplates": {
@@ -789,6 +836,8 @@
     "summaryTravel": "Max. Anfahrt",
     "summaryTravelHeuristic": "~{km} km (nach Bildungsniveau)",
     "summaryTravelEdu": "~{km} km / ~{min} min mit {mode} (Bildungsniveau)",
+    "travelMode_car": "dem Auto",
+    "travelMode_bike": "dem Fahrrad",
     "summaryHoursUnit": "Std./Woche",
     "summaryYes": "Ja",
     "dataCheckTitle": "Profilprüfung",
@@ -815,6 +864,8 @@
     "error_invalid": "Einige Felder scheinen nicht zu stimmen. Bitte überprüfen Sie Ihre Eingaben.",
     "error_no_tenant": "Bitte wählen Sie einen gültigen Pool.",
     "error_internal": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.",
+    "error_token": "Dieser Link ist abgelaufen oder ungültig. Bitten Sie Ihren Recruiter um einen neuen.",
+    "error_rate_limited": "Zu viele Versuche. Bitte warten Sie einen Moment und versuchen Sie es erneut.",
     "portalTitle": "Vervollständigen Sie Ihr Profil",
     "portalSubtitle": "Bestätigen Sie Ihre Daten und Präferenzen, und wir finden passende Jobs.",
     "portalSkillsHint": "Passen Sie Ihre Stufe an oder entfernen Sie Kompetenzen, die nicht passen.",
@@ -946,7 +997,14 @@
     "bulkImportError": "Import fehlgeschlagen",
     "bulkConfirmAll": "{count, plural, one {# Talent} other {# Talente}} importieren? Läuft im Hintergrund.",
     "bulkConfirmYes": "Ja, importieren",
-    "bulkCancel": "Abbrechen"
+    "bulkCancel": "Abbrechen",
+    "deleteDialogTitle": "Kandidat löschen?",
+    "deleteDialogBody": "Dies löscht den Kandidaten und alle zugehörigen Daten dauerhaft (DSGVO Art.17). Dies kann nicht rückgängig gemacht werden.",
+    "deleteSuccess": "Kandidat gelöscht.",
+    "exportStarted": "Export gestartet — der Download beginnt in Kürze.",
+    "portalAddSkillLabel": "Fähigkeit hinzufügen",
+    "portalAddSkillPlaceholder": "Fähigkeiten suchen…",
+    "portalAddSkillHint": "Tippen, um zu suchen, und mindestens 3 Fähigkeiten hinzufügen."
   },
   "apply": {
     "heading": "Registriere dich bei {pool}",
@@ -971,7 +1029,10 @@
     "errorRateLimited": "Zu viele Einsendungen hintereinander. Bitte versuche es in einer Minute erneut.",
     "errorNoPool": "Dieser Registrierungslink ist nicht mehr gültig.",
     "errorInvalid": "Bitte überprüfe deine Angaben und versuche es erneut.",
-    "errorInternal": "Etwas ist schiefgelaufen. Bitte versuche es erneut."
+    "errorInternal": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+    "errorNameRequired": "Bitte gib deinen Namen ein.",
+    "errorEmailInvalid": "Bitte gib eine gültige E-Mail-Adresse ein.",
+    "errorConsentRequired": "Bitte kreuze das Einwilligungskästchen an, um fortzufahren."
   },
   "candidateMatch": {
     "eyebrow": "Job-Match",
@@ -1315,6 +1376,10 @@
     "confirmDoneBody": "Deine E-Mail ist jetzt {email}.",
     "confirmBack": "Zurück zur Sicherheit"
   },
+  "feedback": {
+    "buttonAriaLabel": "Feedback geben",
+    "messagePlaceholder": "Was ist falsch oder was möchten Sie anders haben? Beschreiben Sie es so konkret wie möglich."
+  },
   "credits": {
     "title": "Guthabenverlauf",
     "subtitle": "Alle Ihre Guthabentransaktionen.",
@@ -1343,7 +1408,9 @@
     "tryAgain": "Erneut versuchen",
     "goHome": "Zur Startseite",
     "backToProjects": "Zurück zu den Projekten",
-    "reference": "Referenz: {digest}"
+    "reference": "Referenz: {digest}",
+    "notFoundTitle": "Seite nicht gefunden",
+    "notFoundBody": "Diese Seite existiert (nicht mehr). Überprüfen Sie den Link oder kehren Sie zur Startseite zurück."
   },
   "adminCompanies": {
     "defaultPool": {

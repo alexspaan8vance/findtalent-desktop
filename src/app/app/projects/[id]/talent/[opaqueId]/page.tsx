@@ -14,6 +14,8 @@ import { ShortlistStage } from '@prisma/client';
 
 import { requireUser } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/db';
+import { billingForUser } from '@/lib/billing';
+import { availableCredits } from '@/lib/credits';
 import { getOrCreateUserOrg, userCanAccessProject } from '@/lib/org';
 import { getOrCreateStages, resolveEntryStageId } from '@/lib/pipeline';
 import { decrypt } from '@/lib/crypto';
@@ -161,6 +163,11 @@ export default async function TalentDetailPage({ params }: PageProps): Promise<R
     entry?.stage ?? ShortlistStage.NEW,
   );
 
+  // Available credits for the viewer — surfaced in the Reveal confirm dialog
+  // ("Uses 1 credit — X left") so the spend isn't a silent one-click charge.
+  const billing = await billingForUser(session.id);
+  const credits = availableCredits(billing);
+
   return (
     <main className="mx-auto max-w-4xl px-6 py-10">
       <header className="flex items-start justify-between gap-6 rounded-2xl border border-[var(--ft-border)] bg-[var(--ft-surface)] p-6">
@@ -226,7 +233,7 @@ export default async function TalentDetailPage({ params }: PageProps): Promise<R
                   <p className="mt-1 max-w-prose text-sm text-zinc-700">
                     {tReveal('confirmBody')}
                   </p>
-                  <RevealButton matchId={match.id} action={revealAction} />
+                  <RevealButton matchId={match.id} action={revealAction} credits={credits} />
                 </>
               )}
             </div>

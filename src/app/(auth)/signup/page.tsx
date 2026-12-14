@@ -1,6 +1,8 @@
-import { getTranslations } from 'next-intl/server';
+import { getLocale, getTranslations } from 'next-intl/server';
 
 import { getSignupPolicy } from '@/lib/signup-policy';
+import { getTalentPlatformUrl } from '@/lib/talent-platform';
+import { RoleNotice } from '@/components/auth/role-notice';
 
 import SignupFormShell from './signup-form';
 
@@ -17,6 +19,7 @@ export const dynamic = 'force-dynamic';
  */
 export default async function SignupPage() {
   const policy = getSignupPolicy();
+  const locale = await getLocale();
 
   if (policy.mode === 'closed') {
     const t = await getTranslations('auth');
@@ -39,6 +42,8 @@ export default async function SignupPage() {
   return (
     <SignupFormShell
       allowedDomains={policy.mode === 'domains' ? policy.domains : []}
+      talentPlatformUrl={getTalentPlatformUrl(locale)}
+      roleNotice={<RoleNotice />}
     />
   );
 }

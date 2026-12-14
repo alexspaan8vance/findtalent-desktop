@@ -72,7 +72,7 @@ function basePayload(poolIds: string[]) {
   };
 }
 
-async function mkProject(userId: string, tenantId: string) {
+async function mkProject(userId: string, tenantId: string, criteriaFingerprint: string | null = 'afdruk-1') {
   return prisma.project.create({
     data: {
       userId,
@@ -87,7 +87,7 @@ async function mkProject(userId: string, tenantId: string) {
       status: 'READY',
       pools: {
         create: [
-          { tenantId, eightvanceJobId: 555, eightvanceTaskId: 't1', status: 'READY' },
+          { tenantId, eightvanceJobId: 555, eightvanceTaskId: 't1', status: 'READY', criteriaFingerprint },
         ],
       },
     },
@@ -128,10 +128,46 @@ describe('updateProjectAction — pool add/remove diff', () => {
     expect(added).toBeTruthy();
     expect(added?.eightvanceJobId).toBeNull();
     expect(added?.eightvanceTaskId).toBeNull();
-    // Kept pool's job id was cleared (forces fresh job).
+    // Een BEHOUDEN pool houdt zijn vacature-id. De sync vergelijkt zelf de
+    // criteria-vingerafdruk en maakt alleen een verse vacature bij een echte
+    // wijziging; hier wissen betekende dat elke opslag — ook een zonder
+    // wijziging — een extra vacature bij de klant aanmaakte.
     const kept = pools.find((p) => p.tenantId === tA.id);
-    expect(kept?.eightvanceJobId).toBeNull();
+    expect(kept?.eightvanceJobId).toBe(555);
+    // De taak wordt wel gewist, zodat er opnieuw gematcht wordt.
+    expect(kept?.eightvanceTaskId).toBeNull();
     expect(syncMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('KEPT zonder vingerafdruk (van vóór de functie): jobId wordt gewist, zodat er een verse vacature komt', async () => {
+    const user = await prisma.user.create({ data: { email: `u-${Math.random()}@t.local` } });
+    setCurrentUser(user.id);
+    const tA = await mkTenant('A');
+    const project = await mkProject(user.id, tA.id, null);
+
+    const res = await updateProjectAction(project.id, basePayload([tA.id]));
+    expect(res.ok).toBe(true);
+
+    const kept = await prisma.projectPool.findFirstOrThrow({ where: { projectId: project.id } });
+    // Onbekend met welke criteria de oude vacature is gemaakt: niet hergebruiken.
+    expect(kept.eightvanceJobId).toBeNull();
+    expect(kept.eightvanceTaskId).toBeNull();
+  });
+
+  it('slaat min-jaren op het project op (rerun en saved-search lezen het terug)', async () => {
+    const user = await prisma.user.create({ data: { email: `u-${Math.random()}@t.local` } });
+    setCurrentUser(user.id);
+    const tA = await mkTenant('A');
+    const project = await mkProject(user.id, tA.id);
+
+    const res = await updateProjectAction(project.id, { ...basePayload([tA.id]), minYearsExperience: 4 });
+    expect(res.ok).toBe(true);
+    const na = await prisma.project.findUniqueOrThrow({ where: { id: project.id } });
+    expect(na.minYearsExperience).toBe(4);
+
+    await updateProjectAction(project.id, basePayload([tA.id]));
+    const leeg = await prisma.project.findUniqueOrThrow({ where: { id: project.id } });
+    expect(leeg.minYearsExperience).toBeNull();
   });
 
   it('REMOVE: deletes the pool AND its Match rows for that tenant', async () => {

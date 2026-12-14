@@ -30,7 +30,8 @@ interface Ctx {
 
 async function seed(): Promise<Ctx> {
   const org = await prisma.organization.create({
-    data: { name: 'Org ' + Math.random().toString(36).slice(2, 8) },
+    // Eén gedeeld teamsaldo — precies het punt van deze test.
+    data: { name: 'Org ' + Math.random().toString(36).slice(2, 8), creditsBalance: 5 },
   });
   const tenant = await prisma.tenant.create({
     data: {
@@ -45,7 +46,6 @@ async function seed(): Promise<Ctx> {
   const userA = await prisma.user.create({
     data: {
       email: `a-${Math.random().toString(36).slice(2, 8)}@t.local`,
-      creditsBalance: 5,
       organizationId: org.id,
       memberships: { create: { organizationId: org.id, role: 'OWNER' } },
     },
@@ -53,7 +53,6 @@ async function seed(): Promise<Ctx> {
   const userB = await prisma.user.create({
     data: {
       email: `b-${Math.random().toString(36).slice(2, 8)}@t.local`,
-      creditsBalance: 5,
       organizationId: org.id,
       memberships: { create: { organizationId: org.id, role: 'MEMBER' } },
     },
@@ -133,22 +132,23 @@ describe('project-scoped shared reveals', () => {
     // A reveals on project X (spends 1 credit).
     await acquireReveal({
       userId: ctx.userA,
+      organizationId: ctx.orgId,
       projectId: ctx.projectX,
       tenantId: ctx.tenantId,
       eightvanceTalentId: TALENT_ID,
       rawProfileEncrypted: encrypt(JSON.stringify(pii)),
     });
-    const userA = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userA } });
-    expect(userA.creditsBalance).toBe(4);
+    const team = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId } });
+    expect(team.creditsBalance).toBe(4);
 
     // B (same org, project X is org-shared) reads the SAME reveal — no spend.
     const shared = await findProjectSharedReveal(ctx.projectX, TALENT_ID);
     expect(shared).not.toBeNull();
     expect(JSON.parse(shared!)).toMatchObject({ email: 'jane@x.io' });
 
-    // B's balance untouched; only one credit ever spent (by A).
-    const userB = await prisma.user.findUniqueOrThrow({ where: { id: ctx.userB } });
-    expect(userB.creditsBalance).toBe(5);
+    // Het TEAMsaldo daalde exact een keer — B leest gratis mee.
+    const naB = await prisma.organization.findUniqueOrThrow({ where: { id: ctx.orgId } });
+    expect(naB.creditsBalance).toBe(4);
     const ledger = await prisma.creditTransaction.findMany();
     expect(ledger).toHaveLength(1);
     expect(ledger[0].userId).toBe(ctx.userA);
@@ -158,6 +158,7 @@ describe('project-scoped shared reveals', () => {
     const ctx = await seed();
     await acquireReveal({
       userId: ctx.userA,
+      organizationId: ctx.orgId,
       projectId: ctx.projectX,
       tenantId: ctx.tenantId,
       eightvanceTalentId: TALENT_ID,
@@ -190,6 +191,7 @@ describe('project-scoped shared reveals', () => {
     const ctx = await seed();
     const first = await acquireReveal({
       userId: ctx.userA,
+      organizationId: ctx.orgId,
       projectId: ctx.projectX,
       tenantId: ctx.tenantId,
       eightvanceTalentId: TALENT_ID,

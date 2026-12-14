@@ -8,19 +8,19 @@ import { prioritizeFeedSources } from "@/lib/candidate/service";
 
 describe("prioritizeFeedSources", () => {
   it("moves open-market feeds ahead of own/ecosystem sources so the source cap never drops them", () => {
-    // Real Tjellens ordering (9 sources) — OnlineVacaturesNL is the JobDigger feed.
-    const tjellens = [
+    // Real intermediary ordering (anonymised) (9 sources) — OnlineVacaturesNL is the JobDigger feed.
+    const recruiterx = [
       "c_level_executives",
       "OnlineVacaturesNL",
-      "tjellensde",
+      "recruiterxde",
       "cooll_sustainable_energy_solutions",
-      "tjellens_drenthe",
-      "tjellens_ecosysteem",
+      "recruiterx_drenthe",
+      "recruiterx_ecosysteem",
       "vernay_europa",
       "default",
       "suzlon_blade_technology",
     ];
-    const out = prioritizeFeedSources(tjellens);
+    const out = prioritizeFeedSources(recruiterx);
     // The JobDigger feed must land in the first 8 (the MAX_SOURCES cap).
     expect(out.slice(0, 8)).toContain("OnlineVacaturesNL");
     // Feed sorts to the very front here (it's the only feed).

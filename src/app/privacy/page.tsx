@@ -1,9 +1,19 @@
+import { redirect } from 'next/navigation';
+
 const BRAND_NAME = process.env.BRAND_NAME ?? 'FindTalent';
 const SUPPORT_EMAIL = process.env.BRAND_SUPPORT_EMAIL ?? 'privacy@findtalent.local';
 
 export const metadata = { title: 'Privacy policy' };
+// Read BRAND_PRIVACY_URL at request time (not baked at build) so the redirect
+// target is configurable per deploy without a rebuild.
+export const dynamic = 'force-dynamic';
 
 export default function PrivacyPage() {
+  // Whitelabel: when the deploy has its own legal pages elsewhere (e.g. the
+  // marketing site), BRAND_PRIVACY_URL points there and every in-app link to
+  // /privacy redirects to it instead of this built-in placeholder.
+  const external = process.env.BRAND_PRIVACY_URL?.trim();
+  if (external) redirect(external);
   return (
     <article className="mx-auto max-w-3xl px-6 py-16 prose prose-zinc">
       <h1>Privacy policy</h1>

@@ -87,5 +87,6 @@ _*.cjs
 # service itself lives on the chore/v2match-parked branch, not main)
 __pycache__/
 
-# electron-builder output
-/dist-desktop
+# desktop smoke output
+/desktop/smoke/test-results/
+/smoke-out/

@@ -1,7 +1,9 @@
 'use client';
 
 import { useActionState } from 'react';
+import { useTranslations } from 'next-intl';
 import { loginAction, type LoginState } from './actions';
+import { ResendVerificationForm } from '../resend-verification/resend-form';
 
 const initialState: LoginState = { ok: false };
 
@@ -15,26 +17,50 @@ export function LoginForm({
   reset?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(loginAction, initialState);
+  const t = useTranslations('auth');
+
+  // Credentials are valid but the email isn't verified: swap the generic error
+  // for a dedicated notice + resend form. Rendered OUTSIDE the login <form> to
+  // avoid nesting forms (the resend control is its own <form>).
+  if (state.unverified) {
+    return (
+      <div className="mt-6 space-y-4">
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"
+        >
+          {t('loginUnverified')}
+        </div>
+        <ResendVerificationForm email={state.unverifiedEmail} />
+      </div>
+    );
+  }
 
   return (
     <form action={formAction} className="mt-6 space-y-4">
       <input type="hidden" name="from" value={from} />
 
       {verified && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
-          Account aangemaakt. Log in om te beginnen.
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"
+        >
+          {t('loginVerifiedBanner')}
         </div>
       )}
 
       {reset && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
-          Wachtwoord gewijzigd. Log in met je nieuwe wachtwoord.
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"
+        >
+          {t('loginResetBanner')}
         </div>
       )}
 
       <div>
         <label htmlFor="email" className="block text-sm font-medium text-gray-700">
-          E-mailadres
+          {t('emailLabel')}
         </label>
         <input
           id="email"
@@ -48,7 +74,7 @@ export function LoginForm({
 
       <div>
         <label htmlFor="password" className="block text-sm font-medium text-gray-700">
-          Wachtwoord
+          {t('passwordLabel')}
         </label>
         <input
           id="password"
@@ -61,7 +87,10 @@ export function LoginForm({
       </div>
 
       {state.error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+        >
           {state.error}
         </div>
       )}
@@ -71,7 +100,7 @@ export function LoginForm({
         disabled={pending}
         className="w-full rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-50"
       >
-        {pending ? 'Bezig met inloggen…' : 'Inloggen'}
+        {pending ? t('loginSubmitting') : t('loginSubmit')}
       </button>
     </form>
   );

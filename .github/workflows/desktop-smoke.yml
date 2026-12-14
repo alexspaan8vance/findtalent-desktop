@@ -1,0 +1,166 @@
+name: desktop-smoke
+
+# Builds the macOS arm64 app (no publish) and launches it once on a macOS
+# runner: the bundled Next server must come up healthy and serve /login, the
+# first-run DB + admin bootstrap must happen, and a second launch (update path:
+# existing DB → prisma migrate deploy) must also come up. Unsigned, like release.
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  mac-arm64:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # Build-time dummies only (same idea as release.yml); never real values.
+      DATABASE_URL: file:./prisma/build.db
+      ENCRYPTION_KEY: ZGVza3RvcC1jaS1kdW1teS1rZXktMzItYnl0ZXMhISE=
+      AUTH_SECRET: desktop-ci-dummy-auth-secret-not-a-real-value
+      NEXTAUTH_URL: http://127.0.0.1:3000
+      STRIPE_SECRET_KEY: sk_test_placeholder
+      STRIPE_WEBHOOK_SECRET: whsec_placeholder
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Sign like a tag build would (ad-hoc, see electron-builder.yml).
+      CSC_FOR_PULL_REQUEST: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install deps
+        run: npm install --no-audit --no-fund
+      - name: Build app (no publish)
+        run: npm run desktop:build -- --mac --publish never
+      - name: Bundle checks (payload inside .app, signature)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=dist-desktop/mac-arm64/FindTalent.app
+          R="$APP/Contents/Resources/app"
+          for f in .next/standalone/server.js desktop/template.db scripts/desktop-bootstrap.js node_modules/prisma/build/index.js node_modules/@prisma/engines/schema-engine-darwin-arm64; do
+            test -e "$R/$f" && echo "ok  $f" || { echo "MISSING $f"; exit 1; }
+          done
+          ls "$R/.next/standalone/node_modules/.prisma/client" | grep -i query_engine
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E "Signature|Identifier|TeamIdentifier"
+          test -f "$APP/Contents/Resources/app-update.yml" && cat "$APP/Contents/Resources/app-update.yml"
+          ZIP=$(ls dist-desktop/FindTalent-*-arm64-mac.zip)
+          unzip -l "$ZIP" | grep -c "Contents/Resources/app/.next/standalone/server.js"
+      - name: A — packaged server headless (same steps as main.js)
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset DATABASE_URL ENCRYPTION_KEY AUTH_SECRET NEXTAUTH_URL STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET
+          APP="$PWD/dist-desktop/mac-arm64/FindTalent.app"
+          BIN="$APP/Contents/MacOS/FindTalent"
+          R="$APP/Contents/Resources/app"
+          W="$RUNNER_TEMP/ftA"; rm -rf "$W"; mkdir -p "$W"
+          cp "$R/desktop/template.db" "$W/findtalent.db"
+          export ELECTRON_RUN_AS_NODE=1 NODE_ENV=production HOSTNAME=127.0.0.1 PORT=3477
+          export DATABASE_URL="file:$W/findtalent.db" NEXTAUTH_URL=http://127.0.0.1:3477
+          export ENCRYPTION_KEY="$(openssl rand -base64 32)" AUTH_SECRET="$(openssl rand -base64 32)" CRON_SECRET=x CANDIDATE_INTAKE=true APP_VERSION=smoke
+          PRISMA_SCHEMA_ENGINE_BINARY="$R/node_modules/@prisma/engines/schema-engine-darwin-arm64" \
+            "$BIN" "$R/node_modules/prisma/build/index.js" migrate deploy --schema "$R/prisma/schema.prisma"
+          (cd "$R/.next/standalone" && FT_FIRST_RUN_FILE="$W/first.txt" "$BIN" "$R/scripts/desktop-bootstrap.js")
+          test -s "$W/first.txt" && echo "first-run login file written"
+          cd "$R/.next/standalone"
+          "$BIN" "$R/.next/standalone/server.js" > "$W/server.log" 2>&1 &
+          SPID=$!
+          cd - >/dev/null
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3477/api/health >/dev/null 2>&1 && break; sleep 1; done
+          H=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3477/api/health)
+          L=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3477/login)
+          echo "health=$H login=$L"; tail -n 20 "$W/server.log"
+          kill "$SPID"; sleep 2
+          if lsof -nP -iTCP:3477 -sTCP:LISTEN >/dev/null 2>&1; then echo "port 3477 still in use"; exit 1; fi
+          [ "$H" = 200 ] && [ "$L" = 200 ]
+      - name: Install Playwright chromium (for the match-flow smoke)
+        run: npx playwright install chromium
+      - name: B — real .app GUI launch + match flow against 8vance mock + restart
+        # Proves on the packaged app: (1) the .app starts, (2) its bundled server
+        # runs from inside the .app, (3) first-run admin + login work, (4) a
+        # project match returns candidates (mock that follows the 8vance
+        # contract; no secrets, no real 8vance), (5) data survives an app restart.
+        shell: bash
+        run: |
+          set -uo pipefail
+          unset DATABASE_URL ENCRYPTION_KEY AUTH_SECRET NEXTAUTH_URL STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET
+          APP="$PWD/dist-desktop/mac-arm64/FindTalent.app"
+          BIN="$APP/Contents/MacOS/FindTalent"
+          UD="$HOME/Library/Application Support/FindTalent"
+          OUT="$PWD/smoke-out"; mkdir -p "$OUT"
+          rm -rf "$UD"
+          PORT=4010 node desktop/smoke/mock-8vance.mjs > "$OUT/mock-8vance.log" 2>&1 &
+          MOCK=$!
+          export FT_MOCK_URL=http://127.0.0.1:4010/public/v1 FT_SMOKE_STATE_FILE="$OUT/state.json"
+
+          descendants() { local p=$1; for c in $(pgrep -P "$p"); do echo "$c"; descendants "$c"; done; }
+          APPPID=""; APPPORT=""
+          start_app() {
+            local run="$1"
+            "$BIN" > "$OUT/app-$run.log" 2>&1 &
+            APPPID=$!; APPPORT=""
+            for i in $(seq 1 90); do
+              kids=$(descendants "$APPPID" | paste -sd, -)
+              if [ -n "$kids" ]; then
+                for port in $(lsof -nP -a -p "$kids" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1{n=split($9,a,":");print a[n]}' | sort -u); do
+                  if curl -fsS -m 2 "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then APPPORT=$port; break 2; fi
+                done
+              fi
+              sleep 2
+            done
+            echo "--- run $run: app pid=$APPPID server port=${APPPORT:-none}"
+            ps -axo pid,ppid,command | grep -i "[F]indTalent" | cut -c1-160
+            ls -la "$UD" 2>&1
+            [ -n "$APPPORT" ] || { echo "run $run: no healthy server under the .app process"; tail -n 60 "$OUT/app-$run.log" | grep -v -i password; return 1; }
+            # Next renames its process title to "next-server", so check the
+            # listening process's working dir (main.js spawns it with
+            # cwd = <app>/Contents/Resources/app/.next/standalone).
+            local lpid cwd
+            lpid=$(lsof -nP -t -iTCP:"$APPPORT" -sTCP:LISTEN | head -1)
+            cwd=$(lsof -a -p "$lpid" -d cwd -Fn | sed -n 's/^n//p')
+            echo "run $run: listening pid=$lpid cwd=$cwd"
+            case "$cwd" in
+              "$APP/Contents/Resources/app/.next/standalone") ;;
+              *) echo "run $run: server is not the one inside the .app"; return 1;;
+            esac
+            code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$APPPORT/login")
+            echo "run $run: health ok, /login=$code, server runs from inside FindTalent.app"
+            [ "$code" = 200 ]
+          }
+          stop_app() {
+            local kids; kids=$(descendants "$APPPID")
+            kill -TERM "$APPPID" 2>/dev/null; sleep 4
+            for k in $kids; do kill "$k" 2>/dev/null; done
+            kill -9 "$APPPID" 2>/dev/null; sleep 1
+          }
+
+          start_app 1 || exit 1
+          test -f "$UD/findtalent.db" && test -f "$UD/config.json" && test -f "$UD/FIRST-RUN-LOGIN.txt" || { echo "userData not initialised"; exit 1; }
+          export FT_ADMIN_EMAIL="$(sed -n 's/^Email: *//p' "$UD/FIRST-RUN-LOGIN.txt")"
+          export FT_ADMIN_PASSWORD="$(sed -n 's/^Password: *//p' "$UD/FIRST-RUN-LOGIN.txt")"
+          echo "::add-mask::$FT_ADMIN_PASSWORD"
+          export FT_BASE_URL="http://127.0.0.1:$APPPORT"
+          FT_SMOKE_OUT="$OUT/phase1" npx playwright test -c desktop/smoke/playwright.config.mjs --grep @phase1 || { stop_app; exit 1; }
+          DB_BEFORE=$(stat -f %z "$UD/findtalent.db")
+          stop_app
+          echo "--- app restarted (same userData, db size before: $DB_BEFORE)"
+          start_app 2 || exit 1
+          export FT_BASE_URL="http://127.0.0.1:$APPPORT"
+          FT_SMOKE_OUT="$OUT/phase2" npx playwright test -c desktop/smoke/playwright.config.mjs --grep @phase2 || { stop_app; exit 1; }
+          stop_app; kill "$MOCK" 2>/dev/null
+          grep -c "UNHANDLED" "$OUT/mock-8vance.log" && { echo "mock saw unhandled routes"; exit 1; }
+          echo "SMOKE OK: start, server-in-app, first-run+login, match via mock, persistence after restart"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: desktop-smoke-logs
+          path: smoke-out/
+          retention-days: 7

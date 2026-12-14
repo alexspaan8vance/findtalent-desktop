@@ -126,7 +126,7 @@ export async function loadAgencyRules(
  * Open-market aggregator feeds whose jobs MAY legitimately be staffing-agency
  * postings (JobDigger / public vacancy feeds). A job from the tenant's OWN pool
  * or an ECOSYSTEM-partner source can NEVER be a staffing agency — flagging one
- * is a false positive (reported live: a `tjellens_ecosysteem` own-pool job shown
+ * is a false positive (reported live: a `recruiterx_ecosysteem` own-pool job shown
  * as "Staffing agency"). So agency classification is gated to external feeds
  * only; everything else (own company source + ecosystem feeds) is exempt.
  */
@@ -143,7 +143,7 @@ function isExternalFeedSource(source: string | null | undefined): boolean {
  * per-run source cap can truncate the list. `/talent/{id}/sources/` returns
  * slugs in an UNSTABLE order, so without this a pool with more sources than the
  * cap could silently drop its JobDigger feed depending on where the API listed
- * it (observed: Tjellens has 9 sources incl. `OnlineVacaturesNL`). Stable:
+ * it (observed: Recruiter X has 9 sources incl. `OnlineVacaturesNL`). Stable:
  * feeds before non-feeds, original relative order preserved within each group.
  * Pure + exported for unit-testing the invariant.
  */
@@ -634,7 +634,9 @@ async function syncCandidateToVanceImpl(candidateId: string): Promise<number> {
     // failed → no talent exists → eightvanceTalentId is still null).
     await prisma.candidate
       .update({ where: { id: candidateId }, data: { syncStartedAt: null } })
-      .catch(() => {});
+      .catch((err) => {
+        reportError(err, { area: "candidate.sync.release-claim", candidateId });
+      });
     throw new SyncError(reason, `8vance talent create failed (${reason})`);
   }
 
@@ -759,7 +761,9 @@ export async function generateSuggestionsFromTalent(candidateId: string): Promis
     if (Array.isArray(c.cvSuggestionsJson) && c.cvSuggestionsJson.length > 0) {
       await prisma.candidate
         .update({ where: { id: candidateId }, data: { cvSuggestionsStatus: "ready" } })
-        .catch(() => {});
+        .catch((err) => {
+          reportError(err, { area: "candidate.cvSuggestions.status-ready", candidateId });
+        });
       return;
     }
 
@@ -888,7 +892,9 @@ export async function generateSuggestionsFromTalent(candidateId: string): Promis
     reportError(err, { area: "candidate.cvSuggestions", candidateId });
     await prisma.candidate
       .update({ where: { id: candidateId }, data: { cvSuggestionsStatus: "error" } })
-      .catch(() => {});
+      .catch((err) => {
+        reportError(err, { area: "candidate.cvSuggestions.status-error", candidateId });
+      });
   }
 }
 
@@ -973,6 +979,616 @@ export async function createMatchRun(
   return run.id;
 }
 
+/** The tenant-scoped 8vance client returned by {@link vanceClientForTenant}. */
+type TenantVanceClient = Awaited<ReturnType<typeof vanceClientForTenant>>;
+/** A loaded (non-null) candidate row. */
+type MatchCandidate = NonNullable<Awaited<ReturnType<typeof prisma.candidate.findUnique>>>;
+/** A loaded (non-null) match-run row. */
+type MatchRun = NonNullable<Awaited<ReturnType<typeof prisma.candidateMatchRun.findUnique>>>;
+/**
+ * A persisted CandidateJobMatch create payload. Narrows `source` to the row
+ * builder's concrete `string | null` (the row literal always sets it) so the
+ * source-count pass reads it without an `undefined` in the union.
+ */
+type JobMatchRow = Omit<Prisma.CandidateJobMatchCreateManyInput, "source"> & {
+  source: string | null;
+};
+
+/**
+ * Stage 1 — discover the talent's real match sources (own pool + enabled
+ * external feeds like OnlineVacaturesNL / public_vacancies_de + ecosystem) and
+ * apply the MAX_SOURCES cap. The public API has no source catalog and an
+ * unfiltered sources:[] match can 413 on big feeds, so we match PER-SOURCE and
+ * merge. Dropped (capped) slugs are recorded on `skipped` as `not_attempted`.
+ */
+async function discoverMatchTargets(
+  client: TenantVanceClient,
+  talentId: number,
+  opts: RunMatchOptions,
+  skipped: SkippedSource[],
+): Promise<{ available: string[]; attempted: string[] }> {
+  let available: string[] = [];
+  try {
+    available = await client.talent.getSources(talentId);
+  } catch {
+    // ignore — fall back to a single all-sources match below
+  }
+  // Which sources to actually match: the candidate's selected slugs that are
+  // genuinely available; else everything available. If the catalog is empty
+  // (older API / no scope), fall back to one sources:[] match.
+  const requested = (opts.sources ?? []).filter((s) => available.includes(s));
+  const rawTargets = requested.length > 0 ? requested : available;
+  // Order the sources so external OPEN-MARKET / aggregator feeds (JobDigger =
+  // `OnlineVacaturesNL`, public_vacancies_*, werk.nl, indeed, …) are matched
+  // FIRST — before the MAX_SOURCES cap can truncate the list. `talent/{id}/
+  // sources/` returns the slugs in an UNSTABLE order, so without this a pool
+  // with >8 sources could silently drop its JobDigger feed depending on where
+  // the API happened to list it (observed live: Recruiter X has 9 sources incl.
+  // `OnlineVacaturesNL` — a single ordering change would push it past the cap
+  // and make all open-market vacancies vanish from the shortlist). Stable sort:
+  // feeds before non-feeds, original order preserved within each group.
+  const targets = prioritizeFeedSources(rawTargets);
+  // Cap concurrent feeds matched to keep wall-clock + rate-limit sane. When
+  // the cap truncates the list, the dropped slugs are NOT silently lost — they
+  // are recorded as `not_attempted` so the UI/logs can surface the truncation.
+  // With feeds sorted first, only lower-value own/ecosystem sources can be cut.
+  const MAX_SOURCES = 8;
+  const attempted = targets.slice(0, MAX_SOURCES);
+  const notAttempted = targets.slice(MAX_SOURCES);
+
+  for (const slug of notAttempted) {
+    skipped.push({ slug, reason: "not_attempted" as const });
+  }
+  if (notAttempted.length > 0) {
+    console.warn(
+      `[candidate-match] talent ${talentId}: source cap (${MAX_SOURCES}) reached — not attempted: ${notAttempted.join(", ")}`,
+    );
+  }
+  return { available, attempted };
+}
+
+/**
+ * Stage 2 — resolve THE match centre (relocation city / work region / home)
+ * and the BOUNDED location filter for large open-market feeds, then build the
+ * per-source match plan (`matchSlugs`). Large feeds without a location bound are
+ * recorded on `skipped` as `filter_required`.
+ */
+async function buildMatchPlan(
+  client: TenantVanceClient,
+  c: MatchCandidate,
+  talentId: number,
+  opts: RunMatchOptions,
+  available: string[],
+  attempted: string[],
+  skipped: SkippedSource[],
+): Promise<{
+  matchCentre: MatchCentre | null;
+  matchFilters: MatchFilters | undefined;
+  hasLocationFilter: boolean;
+  matchSlugs: (string | [])[];
+}> {
+  // Build a BOUNDED match filter (location + function keyword). Large
+  // open-market feeds (JobDigger `OnlineVacaturesNL`, `public_vacancies_*`,
+  // ~25k jobs) MUST be matched with a location filter: an unfiltered match on
+  // such a feed pushes 800k+ docs through ElasticSearch, times out at the 60s
+  // gateway, and — verified live 2026-07-06 — spiked PROD ES to 100% CPU,
+  // slowing the whole talent pool. A small radius + the talent's function term
+  // shrinks the ES candidate set so the match returns in seconds. Best-effort:
+  // both reads tolerate missing data (a talent with no location can't match
+  // large feeds — those are skipped as `filter_required` below).
+  // Travel radius: honour the candidate's captured preference, else fall back
+  // to the education-level heuristic (higher-educated candidates commute
+  // further), else the global default. Clamped into the ES-safe range so a
+  // large open-market feed is never bounded unsafely (see preferences.ts).
+  const cPrefs = (c.preferencesJson ?? null) as Partial<CandidatePreferences> | null;
+  const cProfile = (c.profileJson ?? {}) as {
+    education?: Array<{ degree?: string | null }>;
+    cv?: { education?: Array<{ degree?: string | null }> };
+  };
+  const cEduTier = highestEduTier(cProfile.education ?? cProfile.cv?.education);
+  const OPEN_MARKET_RADIUS_KM = effectiveTravelKm(cPrefs, cEduTier);
+  // A geocoded desired WORK REGION overrides the home location as the match
+  // centre — the candidate wants to work THERE, which may differ from where
+  // they live. First region with coords wins; else we fall back to home.
+  const regionCentre = (cPrefs?.workRegions ?? []).find(
+    (r) =>
+      typeof r?.latitude === "number" &&
+      typeof r?.longitude === "number" &&
+      Number.isFinite(r.latitude) &&
+      Number.isFinite(r.longitude),
+  );
+  // Precedence for the open-market match centre (see resolveMatchCentre):
+  //   1. ad-hoc locationOverride (recruiter searched a city — relocation)
+  //   2. a geocoded desired work region
+  //   3. home: the 8vance talent location, else the LOCAL CV coords
+  //      (profileJson.detailed_location — the SAME field the match page uses
+  //      for the map's home marker, so the matcher's "has a location" answer
+  //      can never disagree with the map rendering one; live bug 2026-07-08:
+  //      map showed Enschede while JobDigger was skipped "no location").
+  // The SAME centre is the single source of truth for the location bound AND
+  // the travel-time buckets below (so a relocation run's map/travel reflect the
+  // searched city, not home) AND is persisted so the UI can show where it ran.
+  const override = opts.locationOverride;
+  const localHome = localHomeCentre(c.profileJson);
+  let matchCentre: MatchCentre | null = null;
+  let matchFilters: MatchFilters | undefined;
+  try {
+    // The remote 8vance location is only relevant on the HOME path, and a
+    // missing/failing remote read must NOT abort centre resolution — the
+    // local CV coords can still centre the match (.catch → null).
+    const remoteHome =
+      override || regionCentre
+        ? null
+        : await client.talent.getLocation(talentId).catch(() => null);
+    matchCentre = resolveMatchCentre({ override, regionCentre, remoteHome, localHome });
+    if (matchCentre) {
+      // Bound large open-market feeds by LOCATION ONLY. We used to also add the
+      // talent's primary function as a hard `keywords.include` term, but that
+      // over-filters JobDigger to ZERO for any specific function whose exact
+      // phrase isn't literally in the job titles (verified live: talent 640701254
+      // "Ontwerper pijpleidingsystemen" → 0 WITH the keyword vs 140 WITHOUT, at
+      // the same 50km bound). The location bound alone keeps the ES candidate
+      // set small (≈140 rows in ~28s, under the 60s gateway — no spike), and
+      // 8vance scores/ranks the results against the full talent profile anyway.
+      matchFilters = {
+        location: {
+          lat: matchCentre.lat,
+          lng: matchCentre.lng,
+          radius: OPEN_MARKET_RADIUS_KM,
+          radius_unit: "km",
+        },
+      };
+    }
+  } catch {
+    // best-effort — without a filter, large feeds are guarded out below
+  }
+  const hasLocationFilter = !!matchFilters?.location;
+
+  // Split the capped targets: large open-market feeds vs. everything else.
+  const largeFeeds = attempted.filter((s) => isExternalFeedSource(s));
+  const otherFeeds = attempted.filter((s) => !isExternalFeedSource(s));
+
+  // Large feeds are only matched WITH a location filter; without one we must
+  // NOT run them (that is the unbounded match that took down PROD ES) — record
+  // them as `filter_required` so the UI can tell the recruiter to add a
+  // location instead of showing a misleading empty result.
+  const matchableLarge = hasLocationFilter ? largeFeeds : [];
+  if (!hasLocationFilter) {
+    for (const slug of largeFeeds) skipped.push({ slug, reason: "filter_required" });
+  }
+
+  // The unfiltered `[]` default pass matches the talent's FULL source set —
+  // which INCLUDES any large open-market feed and is therefore unbounded. Only
+  // use it when NO large feed is enabled on the talent (small pools whose own
+  // source holds no jobs rely on `[]`). When a large feed IS present we match
+  // each source explicitly: small feeds unfiltered, large feeds location-bound.
+  const anyLargeAvailable = available.some((s) => isExternalFeedSource(s));
+  const matchSlugs: (string | [])[] = [
+    ...(anyLargeAvailable ? [] : [[] as []]),
+    ...otherFeeds,
+    ...matchableLarge,
+  ];
+  // Diagnostic: surface what the talent could match against (helps explain a
+  // genuinely-empty result — e.g. a pool with no vacancy feeds at all).
+  console.warn(
+    `[candidate-match] talent ${talentId}: available sources=[${available.join(", ") || "(none)"}], location filter=${hasLocationFilter ? "yes" : "NO"}, matching=[${matchSlugs.map((s) => (Array.isArray(s) ? "(default)" : s)).join(", ") || "(none)"}]${matchableLarge.length ? ` (large feeds bounded to ${OPEN_MARKET_RADIUS_KM}km)` : ""}`,
+  );
+
+  return { matchCentre, matchFilters, hasLocationFilter, matchSlugs };
+}
+
+/**
+ * Stage 3 — match every source CONCURRENTLY (bounded) instead of sequentially:
+ * up to 9 feeds × runToCompletion (each itself a poll loop) used to run one
+ * after another for minutes of wall-clock. pLimit(3) keeps us well under the
+ * 55/min/bucket rate-limit while collapsing the latency. Each task returns its
+ * OWN normalized rows (no shared Map writes during the parallel phase). Per-
+ * source failures are classified onto `skipped` and never abort the run.
+ */
+async function runPerSourceMatch(
+  client: TenantVanceClient,
+  talentId: number,
+  matchSlugs: (string | [])[],
+  matchFilters: MatchFilters | undefined,
+  skipped: SkippedSource[],
+): Promise<ReturnType<typeof normalizeJobMatch>[][]> {
+  const limit = pLimit(3);
+  return Promise.all(
+    matchSlugs.map((slug) =>
+      limit(async (): Promise<ReturnType<typeof normalizeJobMatch>[]> => {
+        const srcArg = Array.isArray(slug) ? [] : [slug];
+        // Only large open-market feeds get the bounded location/keyword filter.
+        // Own-pool + ecosystem feeds stay unfiltered so a talent's location
+        // never wrongly excludes nearby own-company jobs.
+        const useFilters =
+          typeof slug === "string" && isExternalFeedSource(slug) ? matchFilters : undefined;
+        try {
+          const part = await client.matchJobs.runToCompletion(talentId, srcArg, {
+            filters: useFilters,
+          });
+          // The slug this batch was matched under — the FEED the job came from.
+          const slugName = typeof slug === "string" ? slug : null;
+          const rows: ReturnType<typeof normalizeJobMatch>[] = [];
+          for (const r of part) {
+            const n = normalizeJobMatch(r);
+            if (!Number.isFinite(n.jobId) || n.jobId <= 0) continue;
+            // Tag provenance: the basic match row almost never carries `source`,
+            // and only the top-N get /extended/ enrichment — so the per-source
+            // slug is the ONLY reliable feed attribution for the 85%+ of rows we
+            // never enrich. The unfiltered `[]` default pass can't name a slug,
+            // so it leaves `source` untouched (filled later via dedup/enrich).
+            if (slugName && !n.source) n.source = slugName;
+            rows.push(n);
+          }
+          return rows;
+        } catch (err) {
+          // Catch PER SOURCE so one bad feed never aborts the whole run. Classify
+          // the failure so the UI can explain it (413 = feed too large to match
+          // synchronously; 403 = async variant not allowed on these creds;
+          // timeout = poll budget exhausted; else generic error). The unfiltered
+          // `[]` sentinel can't be named as a slug, so we only record string slugs.
+          if (typeof slug === "string") {
+            skipped.push({ slug, reason: classifySkipReason(err) });
+          }
+          console.warn(
+            `[candidate-match] talent ${talentId}: source "${
+              typeof slug === "string" ? slug : "(default)"
+            }" skipped (${classifySkipReason(err)})`,
+          );
+          return [];
+        }
+      }),
+    ),
+  );
+}
+
+/**
+ * Stage 4 — merge the per-source results after the parallel phase: single-
+ * threaded, so no concurrent Map writes. Keep the highest-scoring instance if a
+ * job appears in >1 source, but never drop a known feed's provenance.
+ */
+function dedupeMatches(
+  perSource: ReturnType<typeof normalizeJobMatch>[][],
+): ReturnType<typeof normalizeJobMatch>[] {
+  const rawById = new Map<number, ReturnType<typeof normalizeJobMatch>>();
+  for (const rows of perSource) {
+    for (const n of rows) {
+      const prev = rawById.get(n.jobId);
+      if (!prev) {
+        rawById.set(n.jobId, n);
+        continue;
+      }
+      // Keep the highest score, but never drop a known feed: if the winning
+      // instance came from the unnamed `[]` pass (source null) while the other
+      // carries a slug, graft the source on so provenance survives the dedup.
+      const winner = n.score > prev.score ? n : prev;
+      const other = winner === n ? prev : n;
+      if (!winner.source && other.source) winner.source = other.source;
+      rawById.set(n.jobId, winner);
+    }
+  }
+  return [...rawById.values()];
+}
+
+/**
+ * Stage 5 — enrich the top-N by score via /job/{id}/extended/ (description +
+ * source + hiring-company + coords) and resolve the REAL graded score for
+ * degenerate cross-company top-N rows via /match/specific/. Bounded + best-
+ * effort so a failed enrichment never sinks the run. Coords flow transiently
+ * (used only by the travel post-pass; never persisted directly here).
+ */
+async function enrichTopMatches(
+  client: TenantVanceClient,
+  talentId: number,
+  normalized: ReturnType<typeof normalizeJobMatch>[],
+  ownCompanyId: number | null | undefined,
+): Promise<{
+  enriched: Map<number, NormalizedJobMatch>;
+  realScoreByJob: Map<number, number>;
+  coordsByJob: Map<number, LatLng>;
+}> {
+  // Enrich the top-N by score via /job/{id}/extended/ to obtain description
+  // + source + hiring-company (intermediary) — the basic match row lacks
+  // those. Bounded to respect the per-endpoint rate limit; best-effort so a
+  // failed enrichment never sinks the run (we still have employer-name).
+  // Guard against a non-numeric env value (Number('x') → NaN → slice(0,NaN)
+  // returns [] → zero enrichments silently).
+  const enrichLimitRaw = Number(process.env.CANDIDATE_MATCH_ENRICH_LIMIT);
+  const enrichLimit = Number.isFinite(enrichLimitRaw) && enrichLimitRaw > 0 ? enrichLimitRaw : 40;
+  const byScore = [...normalized].sort((a, b) => b.score - a.score);
+  const toEnrich = byScore.slice(0, enrichLimit);
+  const enriched = new Map<number, NormalizedJobMatch>();
+
+  // Real graded score (as a 0..100 PERCENT) fetched from `/match/specific/`
+  // for the top-N rows whose LIST score is the degenerate cross-company `1`
+  // sentinel (fake 100%). Without this the list keeps showing the fake score
+  // until each card is expanded; here we resolve the true score up-front for a
+  // BOUNDED head of the list so it re-sorts on real quality. Skipped for
+  // own-pool / already-reliable rows (their list score is genuine) and capped
+  // hard via CANDIDATE_MATCH_REALSCORE_TOPN (0 disables) so we never fan the
+  // per-pair endpoint out over the whole result set (181 pairs = too heavy).
+  const realScoreByJob = new Map<number, number>();
+  const realScoreTopNRaw = Number(process.env.CANDIDATE_MATCH_REALSCORE_TOPN);
+  const realScoreTopN = Number.isFinite(realScoreTopNRaw) && realScoreTopNRaw >= 0
+    ? realScoreTopNRaw
+    : 15;
+  const realScoreTargets =
+    realScoreTopN > 0 && talentId != null
+      ? new Set(
+          byScore
+            .filter((n) => !matchScoreReliable(n.employerCompanyId, ownCompanyId, n.score))
+            .slice(0, realScoreTopN)
+            .map((n) => n.jobId),
+        )
+      : new Set<number>();
+  // Transient job coords pulled from /extended/ (detailed_location/location),
+  // keyed by jobId. Used ONLY for the travel-bucket post-pass below; never
+  // persisted. Most external jobs have no coords → simply absent.
+  const coordsByJob = new Map<number, LatLng>();
+  const CONC = 6;
+  for (let i = 0; i < toEnrich.length; i += CONC) {
+    const batch = toEnrich.slice(i, i + CONC);
+    await Promise.all(
+      batch.map(async (n) => {
+        try {
+          // Pass the talent id as `context` — required to unlock detail for
+          // external-feed (JobDigger) jobs (404s without it). This is what
+          // makes the staffing-agency filter work on JobDigger vacancies.
+          const ext = await client.job.getExtended(n.jobId, talentId ?? undefined);
+          enriched.set(n.jobId, mergeExtended(n, ext));
+          const coords = parseLatLng(ext.detailed_location) ?? parseLatLng(ext.location);
+          if (coords) coordsByJob.set(n.jobId, coords);
+        } catch {
+          // keep the un-enriched row
+        }
+        // Resolve the REAL graded score for a degenerate top-N row via the
+        // per-pair gap analysis (works cross-company where /match/job/ can't
+        // grade). Separate try so it never affects the /extended/ enrichment.
+        if (realScoreTargets.has(n.jobId) && talentId != null) {
+          try {
+            const gap = await client.job.getGapAnalysis(n.jobId, talentId);
+            if (typeof gap.match_result?.score === 'number') {
+              // `/match/specific/` returns 0..1 — persist as a 0..100 percent
+              // so it sorts on the same scale as own-pool / ecosystem scores.
+              realScoreByJob.set(n.jobId, gap.match_result.score * 100);
+            }
+          } catch {
+            // Real score unavailable → the row keeps the degenerate list score
+            // and stays flagged unreliable (resolved later on card-expand).
+          }
+        }
+      }),
+    );
+  }
+  return { enriched, realScoreByJob, coordsByJob };
+}
+
+/**
+ * Stage 6 — coarse travel-time buckets from the candidate's origin (the SAME
+ * match centre) to each enriched job that has coords. Best-effort: any failure
+ * here must NEVER sink the run (mirrors hydrate.ts's attachTravelBuckets).
+ */
+async function computeTravelBuckets(
+  client: TenantVanceClient,
+  talentId: number,
+  matchCentre: MatchCentre | null,
+  coordsByJob: Map<number, LatLng>,
+): Promise<Map<number, TravelBuckets>> {
+  const travelByJob = new Map<number, TravelBuckets>();
+  try {
+    // Travel buckets are measured from the SAME centre the match ran around
+    // (relocation city / work region / home) — never a plain home lookup —
+    // so a relocation run's travel colours reflect the searched city.
+    const origin = matchCentre
+      ? { lat: matchCentre.lat, lng: matchCentre.lng }
+      : parseLatLng(await client.talent.getLocation(talentId));
+    // No origin coords → skip travel entirely (rows keep no `travel`).
+    if (origin && coordsByJob.size > 0) {
+      // car/bike always; add 'ov' ONLY when an OV source is configured —
+      // otherwise the OV chip stays hidden (no row gets an ov bucket).
+      const modes: TravelMode[] = isOvConfigured()
+        ? ["car", "bike", "ov"]
+        : ["car", "bike"];
+      const withCoords = [...coordsByJob.entries()];
+      const buckets = await computeTravelBucketsMatrix(
+        origin,
+        withCoords.map(([, ll]) => ll),
+        modes,
+      );
+      withCoords.forEach(([jobId], i) => {
+        const b = buckets[i];
+        if (b) travelByJob.set(jobId, b);
+      });
+    }
+  } catch (err) {
+    // Travel is a best-effort enrichment — never let it fail the match.
+    reportError(err, { area: "candidate.match", phase: "travel" });
+  }
+  return travelByJob;
+}
+
+/**
+ * Stage 7 — fold enrichment/travel/coords/real-score into each row, classify
+ * staffing agencies, and build the persisted CandidateJobMatch payloads.
+ */
+function buildJobMatchRows(
+  normalized: ReturnType<typeof normalizeJobMatch>[],
+  enriched: Map<number, NormalizedJobMatch>,
+  coordsByJob: Map<number, LatLng>,
+  travelByJob: Map<number, TravelBuckets>,
+  realScoreByJob: Map<number, number>,
+  classifyOpts: ClassifyOptions,
+  ownCompanyId: number | null | undefined,
+  runId: string,
+): { rows: JobMatchRow[]; agencyCount: number } {
+  let agencyCount = 0;
+  const rows: JobMatchRow[] = normalized.map((base) => {
+    const enrichedRow = enriched.get(base.jobId) ?? base;
+    // Fold the coarse travel buckets into the persisted payload (bucket labels
+    // only). Absent when the job had no coords / origin was unknown = unknown.
+    const travel = travelByJob.get(enrichedRow.jobId);
+    // Persist the job's coords (when /extended/ gave them) so the match view
+    // can plot jobs on a map. Only the enriched top-N carry coords.
+    const coords = coordsByJob.get(enrichedRow.jobId);
+    const n = {
+      ...enrichedRow,
+      ...(travel ? { travel } : {}),
+      ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+    };
+    const verdict = classifyJob(
+      {
+        employerName: n.employerName,
+        description: n.description,
+        contractType: n.contractType,
+        isIntermediary: n.isIntermediary,
+      },
+      classifyOpts,
+    );
+    // Own-pool + ecosystem jobs are NEVER staffing agencies — only EXTERNAL
+    // open-market feeds (JobDigger etc.) can be. A job is own-origin when it
+    // comes from the tenant's own 8vance company OR its source isn't an
+    // external aggregator feed. Gate the agency verdict on that so an own-pool
+    // vacancy is never hidden as an "agency" (reported live).
+    const ownOrigin =
+      (n.employerCompanyId != null && n.employerCompanyId === ownCompanyId) ||
+      !isExternalFeedSource(n.source);
+    const isAgency = verdict.isAgency && !ownOrigin;
+    if (isAgency) agencyCount += 1;
+    // Prefer the REAL graded score when we resolved it up-front for a
+    // degenerate top-N row (percent scale); that row is then reliable and
+    // sorts on its true quality instead of the fake 100%.
+    const realScore = realScoreByJob.get(n.jobId);
+    // Reliable when own-pool OR the score isn't the degenerate `1` sentinel —
+    // so real source-match scores (ecosystem jobs, e.g. 19.97) show
+    // immediately instead of being hidden as "–". See matchScoreReliable.
+    const scoreReliable =
+      realScore != null ||
+      matchScoreReliable(n.employerCompanyId, ownCompanyId, n.score);
+    return {
+      runId,
+      eightvanceJobId: n.jobId,
+      score: realScore ?? n.score,
+      scoreReliable,
+      title: n.title,
+      employerName: n.employerName,
+      employerCompanyId: n.employerCompanyId,
+      source: n.source,
+      contractType: n.contractType,
+      locationCity: n.locationCity,
+      locationLabel: n.locationLabel,
+      isStaffingAgency: isAgency,
+      agencyScore: verdict.score,
+      agencyReasonsJson: verdict.reasons as unknown as Prisma.InputJsonValue,
+      // Default-hide agencies; the UI toggle can reveal them.
+      hiddenByFilter: isAgency,
+      payloadJson: n as unknown as Prisma.InputJsonValue,
+    };
+  });
+  return { rows, agencyCount };
+}
+
+/**
+ * Stage 8 — persist the job-match rows, compute the honest per-source counts
+ * (+ regression warnings vs. the previous finished run), flip the run to READY
+ * with the enriched `sourcesJson`, and notify the candidate's owner.
+ */
+async function persistRunResults(args: {
+  run: MatchRun;
+  c: MatchCandidate;
+  rows: JobMatchRow[];
+  attempted: string[];
+  skipped: SkippedSource[];
+  hasLocationFilter: boolean;
+  sources: string[];
+  matchCentre: MatchCentre | null;
+}): Promise<void> {
+  const { run, c, rows, attempted, skipped, hasLocationFilter, sources, matchCentre } = args;
+
+  if (rows.length > 0) {
+    await prisma.candidateJobMatch.createMany({ data: rows });
+  }
+
+  // Per-source result counts so the UI can be HONEST about where jobs came
+  // from — e.g. "open market: 0 near Eindhoven · own pool: 6 (regardless of
+  // location)". Own-pool/ecosystem sources are never location-bounded, so a
+  // relocation run's own-pool jobs are NOT near the searched city. Attempted
+  // external feeds that contributed no rows get an explicit `n: 0` entry,
+  // tagged with a `skippedReason` when the feed didn't genuinely run to zero
+  // (errored / privilege 401 / timeout) — see buildSourceCounts.
+  //
+  // Cheap source-regression guard (DATA only): compare against the PREVIOUS
+  // finished run's counts. A feed that produced jobs last run but yields 0
+  // now — live incident 2026-07-08: a /match/job/ feed-privilege 401 turned
+  // a 106-job shortlist into "Open markt: 0" twice and the recruiter had no
+  // way to tell breakage from an empty market — is persisted as a warning
+  // BEFORE anyone trusts (or overwrites their read of) the new set.
+  // Best-effort: a failed previous-run read just means no warnings.
+  // TODO UI: match-client owns rendering — surface `sourcesJson.warnings`
+  // ({slug, prevN, n, reason}) as a banner ("bron X gaf vorige keer N
+  // resultaten, nu 0 — reden") on the match view.
+  let prevCounts: SourceCount[] | null = null;
+  try {
+    const prevRun = await prisma.candidateMatchRun.findFirst({
+      where: { candidateId: c.id, status: "READY", id: { not: run.id } },
+      orderBy: { completedAt: "desc" },
+      select: { sourcesJson: true },
+    });
+    const prevRaw = prevRun?.sourcesJson;
+    prevCounts =
+      prevRaw &&
+      typeof prevRaw === "object" &&
+      !Array.isArray(prevRaw) &&
+      Array.isArray((prevRaw as { counts?: unknown }).counts)
+        ? ((prevRaw as unknown as { counts: SourceCount[] }).counts)
+        : null;
+  } catch {
+    // best-effort — the guard degrades to "no warnings", never fails the run
+  }
+  const { counts, warnings } = buildSourceCounts({
+    rowSources: rows.map((r) => r.source),
+    attempted,
+    skipped,
+    hasLocationFilter,
+    prevCounts,
+  });
+
+  await prisma.candidateMatchRun.update({
+    where: { id: run.id },
+    data: {
+      status: "READY",
+      completedAt: new Date(),
+      // Persist skipped/not-attempted sources + per-source counts + source-
+      // regression warnings + the match CENTRE (relocation city / region /
+      // home) onto the EXISTING sourcesJson column (no new prisma column /
+      // migration). The read path tolerates both the plain-array and this
+      // object shape.
+      sourcesJson: {
+        sources,
+        skipped,
+        counts,
+        warnings,
+        centre: matchCentre,
+      } as unknown as Prisma.InputJsonValue,
+    },
+  });
+
+  // Notify the candidate's owner that the match finished (in-app; honours the
+  // user's prefs). Best-effort — notify() never throws, and a public applicant
+  // (sentinel creator) has no real user to notify.
+  if (c.createdByUserId && c.createdByUserId !== "__public_apply__") {
+    void notify({
+      userId: c.createdByUserId,
+      type: "new_match",
+      payload: {
+        kind: "candidate",
+        candidateId: c.id,
+        candidateName: c.name,
+        total: rows.length,
+      },
+    });
+  }
+}
+
 /**
  * Execute a previously-created MATCHING run: inverse-match per source, enrich +
  * classify, persist jobs, flip to READY/FAILED. Atomically CLAIMS the run
@@ -1023,494 +1639,72 @@ export async function executeMatchRun(runId: string): Promise<RunMatchSummary> {
     // The tenant's own 8vance company — own-pool jobs (same company) are exempt
     // from staffing-agency classification (see the row build below).
     const ownCompanyId = client.companyId;
+    // Narrowed once (the guard above proved it non-null) so the pipeline stages
+    // take a plain `string` — the property narrowing is otherwise lost across
+    // the awaits inside each stage.
+    const talentId = c.eightvanceTalentId;
 
-    // Discover the talent's real match sources (own pool + enabled external
-    // feeds like OnlineVacaturesNL / public_vacancies_de + ecosystem). The
-    // public API has no source catalog and an unfiltered sources:[] match can
-    // 413 on big feeds, so we match PER-SOURCE and merge.
-    let available: string[] = [];
-    try {
-      available = await client.talent.getSources(c.eightvanceTalentId);
-    } catch {
-      // ignore — fall back to a single all-sources match below
-    }
-    // Which sources to actually match: the candidate's selected slugs that are
-    // genuinely available; else everything available. If the catalog is empty
-    // (older API / no scope), fall back to one sources:[] match.
-    const requested = (opts.sources ?? []).filter((s) => available.includes(s));
-    const rawTargets = requested.length > 0 ? requested : available;
-    // Order the sources so external OPEN-MARKET / aggregator feeds (JobDigger =
-    // `OnlineVacaturesNL`, public_vacancies_*, werk.nl, indeed, …) are matched
-    // FIRST — before the MAX_SOURCES cap can truncate the list. `talent/{id}/
-    // sources/` returns the slugs in an UNSTABLE order, so without this a pool
-    // with >8 sources could silently drop its JobDigger feed depending on where
-    // the API happened to list it (observed live: Tjellens has 9 sources incl.
-    // `OnlineVacaturesNL` — a single ordering change would push it past the cap
-    // and make all open-market vacancies vanish from the shortlist). Stable sort:
-    // feeds before non-feeds, original order preserved within each group.
-    const targets = prioritizeFeedSources(rawTargets);
-    // Cap concurrent feeds matched to keep wall-clock + rate-limit sane. When
-    // the cap truncates the list, the dropped slugs are NOT silently lost — they
-    // are recorded as `not_attempted` so the UI/logs can surface the truncation.
-    // With feeds sorted first, only lower-value own/ecosystem sources can be cut.
-    const MAX_SOURCES = 8;
-    const attempted = targets.slice(0, MAX_SOURCES);
-    const notAttempted = targets.slice(MAX_SOURCES);
+    // Skip reasons accumulate across the discover/plan/match stages; thread the
+    // one array through so provenance of every dropped source survives.
+    const skipped: SkippedSource[] = [];
 
-    const skipped: SkippedSource[] = notAttempted.map((slug) => ({
-      slug,
-      reason: "not_attempted" as const,
-    }));
-    if (notAttempted.length > 0) {
-      console.warn(
-        `[candidate-match] talent ${c.eightvanceTalentId}: source cap (${MAX_SOURCES}) reached — not attempted: ${notAttempted.join(", ")}`,
-      );
-    }
+    // 1. Discover the talent's match sources + apply the MAX_SOURCES cap.
+    const { available, attempted } = await discoverMatchTargets(client, talentId, opts, skipped);
 
-    // Build a BOUNDED match filter (location + function keyword). Large
-    // open-market feeds (JobDigger `OnlineVacaturesNL`, `public_vacancies_*`,
-    // ~25k jobs) MUST be matched with a location filter: an unfiltered match on
-    // such a feed pushes 800k+ docs through ElasticSearch, times out at the 60s
-    // gateway, and — verified live 2026-07-06 — spiked PROD ES to 100% CPU,
-    // slowing the whole talent pool. A small radius + the talent's function term
-    // shrinks the ES candidate set so the match returns in seconds. Best-effort:
-    // both reads tolerate missing data (a talent with no location can't match
-    // large feeds — those are skipped as `filter_required` below).
-    // Travel radius: honour the candidate's captured preference, else fall back
-    // to the education-level heuristic (higher-educated candidates commute
-    // further), else the global default. Clamped into the ES-safe range so a
-    // large open-market feed is never bounded unsafely (see preferences.ts).
-    const cPrefs = (c.preferencesJson ?? null) as Partial<CandidatePreferences> | null;
-    const cProfile = (c.profileJson ?? {}) as {
-      education?: Array<{ degree?: string | null }>;
-      cv?: { education?: Array<{ degree?: string | null }> };
-    };
-    const cEduTier = highestEduTier(cProfile.education ?? cProfile.cv?.education);
-    const OPEN_MARKET_RADIUS_KM = effectiveTravelKm(cPrefs, cEduTier);
-    // A geocoded desired WORK REGION overrides the home location as the match
-    // centre — the candidate wants to work THERE, which may differ from where
-    // they live. First region with coords wins; else we fall back to home.
-    const regionCentre = (cPrefs?.workRegions ?? []).find(
-      (r) =>
-        typeof r?.latitude === "number" &&
-        typeof r?.longitude === "number" &&
-        Number.isFinite(r.latitude) &&
-        Number.isFinite(r.longitude),
-    );
-    // Precedence for the open-market match centre (see resolveMatchCentre):
-    //   1. ad-hoc locationOverride (recruiter searched a city — relocation)
-    //   2. a geocoded desired work region
-    //   3. home: the 8vance talent location, else the LOCAL CV coords
-    //      (profileJson.detailed_location — the SAME field the match page uses
-    //      for the map's home marker, so the matcher's "has a location" answer
-    //      can never disagree with the map rendering one; live bug 2026-07-08:
-    //      map showed Enschede while JobDigger was skipped "no location").
-    // The SAME centre is the single source of truth for the location bound AND
-    // the travel-time buckets below (so a relocation run's map/travel reflect the
-    // searched city, not home) AND is persisted so the UI can show where it ran.
-    const override = opts.locationOverride;
-    const localHome = localHomeCentre(c.profileJson);
-    let matchCentre: MatchCentre | null = null;
-    let matchFilters: MatchFilters | undefined;
-    try {
-      // The remote 8vance location is only relevant on the HOME path, and a
-      // missing/failing remote read must NOT abort centre resolution — the
-      // local CV coords can still centre the match (.catch → null).
-      const remoteHome =
-        override || regionCentre
-          ? null
-          : await client.talent.getLocation(c.eightvanceTalentId).catch(() => null);
-      matchCentre = resolveMatchCentre({ override, regionCentre, remoteHome, localHome });
-      if (matchCentre) {
-        // Bound large open-market feeds by LOCATION ONLY. We used to also add the
-        // talent's primary function as a hard `keywords.include` term, but that
-        // over-filters JobDigger to ZERO for any specific function whose exact
-        // phrase isn't literally in the job titles (verified live: talent 640701254
-        // "Ontwerper pijpleidingsystemen" → 0 WITH the keyword vs 140 WITHOUT, at
-        // the same 50km bound). The location bound alone keeps the ES candidate
-        // set small (≈140 rows in ~28s, under the 60s gateway — no spike), and
-        // 8vance scores/ranks the results against the full talent profile anyway.
-        matchFilters = {
-          location: {
-            lat: matchCentre.lat,
-            lng: matchCentre.lng,
-            radius: OPEN_MARKET_RADIUS_KM,
-            radius_unit: "km",
-          },
-        };
-      }
-    } catch {
-      // best-effort — without a filter, large feeds are guarded out below
-    }
-    const hasLocationFilter = !!matchFilters?.location;
-
-    // Split the capped targets: large open-market feeds vs. everything else.
-    const largeFeeds = attempted.filter((s) => isExternalFeedSource(s));
-    const otherFeeds = attempted.filter((s) => !isExternalFeedSource(s));
-
-    // Large feeds are only matched WITH a location filter; without one we must
-    // NOT run them (that is the unbounded match that took down PROD ES) — record
-    // them as `filter_required` so the UI can tell the recruiter to add a
-    // location instead of showing a misleading empty result.
-    const matchableLarge = hasLocationFilter ? largeFeeds : [];
-    if (!hasLocationFilter) {
-      for (const slug of largeFeeds) skipped.push({ slug, reason: "filter_required" });
-    }
-
-    // The unfiltered `[]` default pass matches the talent's FULL source set —
-    // which INCLUDES any large open-market feed and is therefore unbounded. Only
-    // use it when NO large feed is enabled on the talent (small pools whose own
-    // source holds no jobs rely on `[]`). When a large feed IS present we match
-    // each source explicitly: small feeds unfiltered, large feeds location-bound.
-    const anyLargeAvailable = available.some((s) => isExternalFeedSource(s));
-    const matchSlugs: (string | [])[] = [
-      ...(anyLargeAvailable ? [] : [[] as []]),
-      ...otherFeeds,
-      ...matchableLarge,
-    ];
-    // Diagnostic: surface what the talent could match against (helps explain a
-    // genuinely-empty result — e.g. a pool with no vacancy feeds at all).
-    console.warn(
-      `[candidate-match] talent ${c.eightvanceTalentId}: available sources=[${available.join(", ") || "(none)"}], location filter=${hasLocationFilter ? "yes" : "NO"}, matching=[${matchSlugs.map((s) => (Array.isArray(s) ? "(default)" : s)).join(", ") || "(none)"}]${matchableLarge.length ? ` (large feeds bounded to ${OPEN_MARKET_RADIUS_KM}km)` : ""}`,
+    // 2. Resolve the match centre / location filter + build the per-source plan.
+    const { matchCentre, matchFilters, hasLocationFilter, matchSlugs } = await buildMatchPlan(
+      client,
+      c,
+      talentId,
+      opts,
+      available,
+      attempted,
+      skipped,
     );
 
-    // Match every source CONCURRENTLY (bounded) instead of sequentially: up to
-    // 9 feeds × runToCompletion (each itself a poll loop) used to run one after
-    // another for minutes of wall-clock. pLimit(3) keeps us well under the
-    // 55/min/bucket rate-limit while collapsing the latency. Each task returns
-    // its OWN normalized rows (no shared Map writes during the parallel phase),
-    // and we merge them — highest score per jobId — AFTER all awaits, so the
-    // dedup is single-threaded and identical to the old sequential behaviour.
-    const limit = pLimit(3);
-    const perSource = await Promise.all(
-      matchSlugs.map((slug) =>
-        limit(async (): Promise<ReturnType<typeof normalizeJobMatch>[]> => {
-          const srcArg = Array.isArray(slug) ? [] : [slug];
-          // Only large open-market feeds get the bounded location/keyword filter.
-          // Own-pool + ecosystem feeds stay unfiltered so a talent's location
-          // never wrongly excludes nearby own-company jobs.
-          const useFilters =
-            typeof slug === "string" && isExternalFeedSource(slug) ? matchFilters : undefined;
-          try {
-            const part = await client.matchJobs.runToCompletion(c.eightvanceTalentId!, srcArg, {
-              filters: useFilters,
-            });
-            // The slug this batch was matched under — the FEED the job came from.
-            const slugName = typeof slug === "string" ? slug : null;
-            const rows: ReturnType<typeof normalizeJobMatch>[] = [];
-            for (const r of part) {
-              const n = normalizeJobMatch(r);
-              if (!Number.isFinite(n.jobId) || n.jobId <= 0) continue;
-              // Tag provenance: the basic match row almost never carries `source`,
-              // and only the top-N get /extended/ enrichment — so the per-source
-              // slug is the ONLY reliable feed attribution for the 85%+ of rows we
-              // never enrich. The unfiltered `[]` default pass can't name a slug,
-              // so it leaves `source` untouched (filled later via dedup/enrich).
-              if (slugName && !n.source) n.source = slugName;
-              rows.push(n);
-            }
-            return rows;
-          } catch (err) {
-            // Catch PER SOURCE so one bad feed never aborts the whole run. Classify
-            // the failure so the UI can explain it (413 = feed too large to match
-            // synchronously; 403 = async variant not allowed on these creds;
-            // timeout = poll budget exhausted; else generic error). The unfiltered
-            // `[]` sentinel can't be named as a slug, so we only record string slugs.
-            if (typeof slug === "string") {
-              skipped.push({ slug, reason: classifySkipReason(err) });
-            }
-            console.warn(
-              `[candidate-match] talent ${c.eightvanceTalentId}: source "${
-                typeof slug === "string" ? slug : "(default)"
-              }" skipped (${classifySkipReason(err)})`,
-            );
-            return [];
-          }
-        }),
-      ),
-    );
+    // 3. Match every source concurrently (bounded).
+    const perSource = await runPerSourceMatch(client, talentId, matchSlugs, matchFilters, skipped);
 
-    // Merge after the parallel phase: single-threaded, so no concurrent Map
-    // writes. Keep the highest-scoring instance if a job appears in >1 source.
-    const rawById = new Map<number, ReturnType<typeof normalizeJobMatch>>();
-    for (const rows of perSource) {
-      for (const n of rows) {
-        const prev = rawById.get(n.jobId);
-        if (!prev) {
-          rawById.set(n.jobId, n);
-          continue;
-        }
-        // Keep the highest score, but never drop a known feed: if the winning
-        // instance came from the unnamed `[]` pass (source null) while the other
-        // carries a slug, graft the source on so provenance survives the dedup.
-        const winner = n.score > prev.score ? n : prev;
-        const other = winner === n ? prev : n;
-        if (!winner.source && other.source) winner.source = other.source;
-        rawById.set(n.jobId, winner);
-      }
-    }
+    // 4. Merge/dedupe: highest score per jobId.
+    const normalized = dedupeMatches(perSource);
 
     const rules = await loadAgencyRules(c.organizationId);
     const classifyOpts: ClassifyOptions = { rules, threshold: opts.threshold };
 
-    const normalized = [...rawById.values()];
+    // 5. Enrich the top-N (description/source/coords + real graded score).
+    const { enriched, realScoreByJob, coordsByJob } = await enrichTopMatches(
+      client,
+      talentId,
+      normalized,
+      ownCompanyId,
+    );
 
-    // Enrich the top-N by score via /job/{id}/extended/ to obtain description
-    // + source + hiring-company (intermediary) — the basic match row lacks
-    // those. Bounded to respect the per-endpoint rate limit; best-effort so a
-    // failed enrichment never sinks the run (we still have employer-name).
-    // Guard against a non-numeric env value (Number('x') → NaN → slice(0,NaN)
-    // returns [] → zero enrichments silently).
-    const enrichLimitRaw = Number(process.env.CANDIDATE_MATCH_ENRICH_LIMIT);
-    const enrichLimit = Number.isFinite(enrichLimitRaw) && enrichLimitRaw > 0 ? enrichLimitRaw : 40;
-    const byScore = [...normalized].sort((a, b) => b.score - a.score);
-    const toEnrich = byScore.slice(0, enrichLimit);
-    const enriched = new Map<number, NormalizedJobMatch>();
+    // 6. Coarse travel-time buckets from the (same) match centre.
+    const travelByJob = await computeTravelBuckets(client, talentId, matchCentre, coordsByJob);
 
-    // Real graded score (as a 0..100 PERCENT) fetched from `/match/specific/`
-    // for the top-N rows whose LIST score is the degenerate cross-company `1`
-    // sentinel (fake 100%). Without this the list keeps showing the fake score
-    // until each card is expanded; here we resolve the true score up-front for a
-    // BOUNDED head of the list so it re-sorts on real quality. Skipped for
-    // own-pool / already-reliable rows (their list score is genuine) and capped
-    // hard via CANDIDATE_MATCH_REALSCORE_TOPN (0 disables) so we never fan the
-    // per-pair endpoint out over the whole result set (181 pairs = too heavy).
-    const realScoreByJob = new Map<number, number>();
-    const realScoreTopNRaw = Number(process.env.CANDIDATE_MATCH_REALSCORE_TOPN);
-    const realScoreTopN = Number.isFinite(realScoreTopNRaw) && realScoreTopNRaw >= 0
-      ? realScoreTopNRaw
-      : 15;
-    const realScoreTargets =
-      realScoreTopN > 0 && c.eightvanceTalentId != null
-        ? new Set(
-            byScore
-              .filter((n) => !matchScoreReliable(n.employerCompanyId, ownCompanyId, n.score))
-              .slice(0, realScoreTopN)
-              .map((n) => n.jobId),
-          )
-        : new Set<number>();
-    // Transient job coords pulled from /extended/ (detailed_location/location),
-    // keyed by jobId. Used ONLY for the travel-bucket post-pass below; never
-    // persisted. Most external jobs have no coords → simply absent.
-    const coordsByJob = new Map<number, LatLng>();
-    const CONC = 6;
-    for (let i = 0; i < toEnrich.length; i += CONC) {
-      const batch = toEnrich.slice(i, i + CONC);
-      await Promise.all(
-        batch.map(async (n) => {
-          try {
-            // Pass the talent id as `context` — required to unlock detail for
-            // external-feed (JobDigger) jobs (404s without it). This is what
-            // makes the staffing-agency filter work on JobDigger vacancies.
-            const ext = await client.job.getExtended(n.jobId, c.eightvanceTalentId ?? undefined);
-            enriched.set(n.jobId, mergeExtended(n, ext));
-            const coords = parseLatLng(ext.detailed_location) ?? parseLatLng(ext.location);
-            if (coords) coordsByJob.set(n.jobId, coords);
-          } catch {
-            // keep the un-enriched row
-          }
-          // Resolve the REAL graded score for a degenerate top-N row via the
-          // per-pair gap analysis (works cross-company where /match/job/ can't
-          // grade). Separate try so it never affects the /extended/ enrichment.
-          if (realScoreTargets.has(n.jobId) && c.eightvanceTalentId != null) {
-            try {
-              const gap = await client.job.getGapAnalysis(n.jobId, c.eightvanceTalentId);
-              if (typeof gap.match_result?.score === 'number') {
-                // `/match/specific/` returns 0..1 — persist as a 0..100 percent
-                // so it sorts on the same scale as own-pool / ecosystem scores.
-                realScoreByJob.set(n.jobId, gap.match_result.score * 100);
-              }
-            } catch {
-              // Real score unavailable → the row keeps the degenerate list score
-              // and stays flagged unreliable (resolved later on card-expand).
-            }
-          }
-        }),
-      );
-    }
+    // 7. Classify staffing agencies + build the persisted rows.
+    const { rows, agencyCount } = buildJobMatchRows(
+      normalized,
+      enriched,
+      coordsByJob,
+      travelByJob,
+      realScoreByJob,
+      classifyOpts,
+      ownCompanyId,
+      run.id,
+    );
 
-    // Coarse travel-time buckets from the candidate's origin to each enriched
-    // job that has coords. Best-effort: any failure here must NEVER sink the run
-    // (mirrors hydrate.ts's attachTravelBuckets). Coords flow transiently only;
-    // we persist bucket labels (lt15/…/gt60/null) onto the row payload below.
-    const travelByJob = new Map<number, TravelBuckets>();
-    try {
-      // Travel buckets are measured from the SAME centre the match ran around
-      // (relocation city / work region / home) — never a plain home lookup —
-      // so a relocation run's travel colours reflect the searched city.
-      const origin = matchCentre
-        ? { lat: matchCentre.lat, lng: matchCentre.lng }
-        : parseLatLng(await client.talent.getLocation(c.eightvanceTalentId));
-      // No origin coords → skip travel entirely (rows keep no `travel`).
-      if (origin && coordsByJob.size > 0) {
-        // car/bike always; add 'ov' ONLY when an OV source is configured —
-        // otherwise the OV chip stays hidden (no row gets an ov bucket).
-        const modes: TravelMode[] = isOvConfigured()
-          ? ["car", "bike", "ov"]
-          : ["car", "bike"];
-        const withCoords = [...coordsByJob.entries()];
-        const buckets = await computeTravelBucketsMatrix(
-          origin,
-          withCoords.map(([, ll]) => ll),
-          modes,
-        );
-        withCoords.forEach(([jobId], i) => {
-          const b = buckets[i];
-          if (b) travelByJob.set(jobId, b);
-        });
-      }
-    } catch (err) {
-      // Travel is a best-effort enrichment — never let it fail the match.
-      reportError(err, { area: "candidate.match", phase: "travel" });
-    }
-
-    let agencyCount = 0;
-    const rows = normalized.map((base) => {
-      const enrichedRow = enriched.get(base.jobId) ?? base;
-      // Fold the coarse travel buckets into the persisted payload (bucket labels
-      // only). Absent when the job had no coords / origin was unknown = unknown.
-      const travel = travelByJob.get(enrichedRow.jobId);
-      // Persist the job's coords (when /extended/ gave them) so the match view
-      // can plot jobs on a map. Only the enriched top-N carry coords.
-      const coords = coordsByJob.get(enrichedRow.jobId);
-      const n = {
-        ...enrichedRow,
-        ...(travel ? { travel } : {}),
-        ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
-      };
-      const verdict = classifyJob(
-        {
-          employerName: n.employerName,
-          description: n.description,
-          contractType: n.contractType,
-          isIntermediary: n.isIntermediary,
-        },
-        classifyOpts,
-      );
-      // Own-pool + ecosystem jobs are NEVER staffing agencies — only EXTERNAL
-      // open-market feeds (JobDigger etc.) can be. A job is own-origin when it
-      // comes from the tenant's own 8vance company OR its source isn't an
-      // external aggregator feed. Gate the agency verdict on that so an own-pool
-      // vacancy is never hidden as an "agency" (reported live).
-      const ownOrigin =
-        (n.employerCompanyId != null && n.employerCompanyId === ownCompanyId) ||
-        !isExternalFeedSource(n.source);
-      const isAgency = verdict.isAgency && !ownOrigin;
-      if (isAgency) agencyCount += 1;
-      // Prefer the REAL graded score when we resolved it up-front for a
-      // degenerate top-N row (percent scale); that row is then reliable and
-      // sorts on its true quality instead of the fake 100%.
-      const realScore = realScoreByJob.get(n.jobId);
-      // Reliable when own-pool OR the score isn't the degenerate `1` sentinel —
-      // so real source-match scores (ecosystem jobs, e.g. 19.97) show
-      // immediately instead of being hidden as "–". See matchScoreReliable.
-      const scoreReliable =
-        realScore != null ||
-        matchScoreReliable(n.employerCompanyId, ownCompanyId, n.score);
-      return {
-        runId: run.id,
-        eightvanceJobId: n.jobId,
-        score: realScore ?? n.score,
-        scoreReliable,
-        title: n.title,
-        employerName: n.employerName,
-        employerCompanyId: n.employerCompanyId,
-        source: n.source,
-        contractType: n.contractType,
-        locationCity: n.locationCity,
-        locationLabel: n.locationLabel,
-        isStaffingAgency: isAgency,
-        agencyScore: verdict.score,
-        agencyReasonsJson: verdict.reasons as unknown as Prisma.InputJsonValue,
-        // Default-hide agencies; the UI toggle can reveal them.
-        hiddenByFilter: isAgency,
-        payloadJson: n as unknown as Prisma.InputJsonValue,
-      };
-    });
-
-    if (rows.length > 0) {
-      await prisma.candidateJobMatch.createMany({ data: rows });
-    }
-
-    // Per-source result counts so the UI can be HONEST about where jobs came
-    // from — e.g. "open market: 0 near Eindhoven · own pool: 6 (regardless of
-    // location)". Own-pool/ecosystem sources are never location-bounded, so a
-    // relocation run's own-pool jobs are NOT near the searched city. Attempted
-    // external feeds that contributed no rows get an explicit `n: 0` entry,
-    // tagged with a `skippedReason` when the feed didn't genuinely run to zero
-    // (errored / privilege 401 / timeout) — see buildSourceCounts.
-    //
-    // Cheap source-regression guard (DATA only): compare against the PREVIOUS
-    // finished run's counts. A feed that produced jobs last run but yields 0
-    // now — live incident 2026-07-08: a /match/job/ feed-privilege 401 turned
-    // a 106-job shortlist into "Open markt: 0" twice and the recruiter had no
-    // way to tell breakage from an empty market — is persisted as a warning
-    // BEFORE anyone trusts (or overwrites their read of) the new set.
-    // Best-effort: a failed previous-run read just means no warnings.
-    // TODO UI: match-client owns rendering — surface `sourcesJson.warnings`
-    // ({slug, prevN, n, reason}) as a banner ("bron X gaf vorige keer N
-    // resultaten, nu 0 — reden") on the match view.
-    let prevCounts: SourceCount[] | null = null;
-    try {
-      const prevRun = await prisma.candidateMatchRun.findFirst({
-        where: { candidateId: c.id, status: "READY", id: { not: run.id } },
-        orderBy: { completedAt: "desc" },
-        select: { sourcesJson: true },
-      });
-      const prevRaw = prevRun?.sourcesJson;
-      prevCounts =
-        prevRaw &&
-        typeof prevRaw === "object" &&
-        !Array.isArray(prevRaw) &&
-        Array.isArray((prevRaw as { counts?: unknown }).counts)
-          ? ((prevRaw as unknown as { counts: SourceCount[] }).counts)
-          : null;
-    } catch {
-      // best-effort — the guard degrades to "no warnings", never fails the run
-    }
-    const { counts, warnings } = buildSourceCounts({
-      rowSources: rows.map((r) => r.source),
+    // 8. Persist rows + source counts, flip the run READY, notify the owner.
+    await persistRunResults({
+      run,
+      c,
+      rows,
       attempted,
       skipped,
       hasLocationFilter,
-      prevCounts,
+      sources,
+      matchCentre,
     });
-
-    await prisma.candidateMatchRun.update({
-      where: { id: run.id },
-      data: {
-        status: "READY",
-        completedAt: new Date(),
-        // Persist skipped/not-attempted sources + per-source counts + source-
-        // regression warnings + the match CENTRE (relocation city / region /
-        // home) onto the EXISTING sourcesJson column (no new prisma column /
-        // migration). The read path tolerates both the plain-array and this
-        // object shape.
-        sourcesJson: {
-          sources,
-          skipped,
-          counts,
-          warnings,
-          centre: matchCentre,
-        } as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    // Notify the candidate's owner that the match finished (in-app; honours the
-    // user's prefs). Best-effort — notify() never throws, and a public applicant
-    // (sentinel creator) has no real user to notify.
-    if (c.createdByUserId && c.createdByUserId !== "__public_apply__") {
-      void notify({
-        userId: c.createdByUserId,
-        type: "new_match",
-        payload: {
-          kind: "candidate",
-          candidateId: c.id,
-          candidateName: c.name,
-          total: rows.length,
-        },
-      });
-    }
 
     return { runId: run.id, total: rows.length, agencyCount, skipped };
   } catch (err) {

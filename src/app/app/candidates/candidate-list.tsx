@@ -459,7 +459,15 @@ export function CandidateList({
 
   // --- Pagination math. Y is known only when 8vance gave us a total. -------
   const total = poolData?.total ?? null;
-  const totalPages = total != null ? Math.max(1, Math.ceil(total / pageSize)) : null;
+  // In all-pools mode each page fetches up to `pageSize` rows PER pool, so a
+  // page shows up to `pageSize * poolCount` deduped rows — dividing the summed
+  // total by `pageSize` alone overstates the page count and makes "Last" jump
+  // to empty pages. Divide by the effective per-page capacity instead.
+  const effectivePageSize = allPoolsMode
+    ? pageSize * Math.max(1, poolData?.poolCount ?? activeTenants.length)
+    : pageSize;
+  const totalPages =
+    total != null ? Math.max(1, Math.ceil(total / effectivePageSize)) : null;
 
   // --- Selection helpers (query-based; never enumerate the pool). ----------
   /** Is a single pool talent currently selected? */
@@ -1100,12 +1108,14 @@ function PoolRowItem({
             {t('poolBadgeFrom', { pool: poolName })}
           </span>
         ) : null}
-        <Link
-          href={`/app/candidates/pool/${row.talentId}?tenantId=${tenantId}`}
-          className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
-        >
-          {t('viewProfile')}
-        </Link>
+        {tenantId && tenantId !== ALL_POOLS ? (
+          <Link
+            href={`/app/candidates/pool/${row.talentId}?tenantId=${encodeURIComponent(tenantId)}`}
+            className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
+          >
+            {t('viewProfile')}
+          </Link>
+        ) : null}
         <button
           type="button"
           onClick={onImport}

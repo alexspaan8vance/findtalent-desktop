@@ -192,6 +192,33 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): ValidateResul
 }
 
 /**
+ * Lazily-resolved, validated view of the server environment.
+ *
+ * Call sites reference `env.NEXTAUTH_URL` instead of `process.env.NEXTAUTH_URL`
+ * directly, so schema-covered reads flow through the same {@link envSchema}
+ * that boot validation uses. Resolution is behaviour-preserving:
+ *   - if the schema parses cleanly the VALIDATED values are served (identical
+ *     strings for URL/secret vars — no coercion or default beyond NODE_ENV);
+ *   - if parsing fails (e.g. a required var is unset in dev/test) each key
+ *     falls back to the RAW `process.env` value, so a site's own `?? fallback`
+ *     still fires exactly as it did with a direct `process.env` read.
+ * It NEVER throws at read time, matching validateEnv()'s lenient dev/test
+ * behaviour. Reads are not cached, so a mutated `process.env` (test harness) is
+ * always reflected. NOTE: parseEnv() runs Node-only code (Buffer in the
+ * ENCRYPTION_KEY refine) — import this accessor from Node-runtime code only,
+ * never from Edge/middleware (see auth.config.ts, which reads NEXTAUTH_URL raw).
+ */
+export const env: Env = new Proxy({} as Env, {
+  get(_target, prop) {
+    const result = parseEnv();
+    const source: Partial<Env> = result.ok
+      ? (result.env as Env)
+      : (process.env as unknown as Partial<Env>);
+    return source[prop as keyof Env];
+  },
+}) as Env;
+
+/**
  * Validate `process.env` and react per-environment:
  *   - production: throw on any problem (fail-fast).
  *   - development: console.warn the problems, continue.

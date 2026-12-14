@@ -1,7 +1,9 @@
+import { notFound } from 'next/navigation';
 import { getTranslations } from 'next-intl/server';
 
 import { prisma } from '@/lib/db';
 import { getBrandTheme } from '@/lib/brand/config';
+import { isCandidateIntakeEnabled } from '@/lib/candidate-intake';
 import { highestEduTier, travelDefaultForTier } from '@/lib/candidate/preferences';
 import { isSelfOnboardPlaceholderName } from '@/lib/candidate/self-onboard-name';
 import type { TalentCreatePayload } from '@/lib/eightvance/types';
@@ -41,6 +43,10 @@ export default async function CandidatePortalPage({
 }: {
   params: Promise<{ token: string }>;
 }) {
+  // Employer-only deploys have no candidate intake: the self-onboard portal
+  // must not exist there (see src/lib/candidate-intake).
+  if (!isCandidateIntakeEnabled()) notFound();
+
   const { token } = await params;
   const t = await getTranslations('candidates');
   const theme = await getBrandTheme();

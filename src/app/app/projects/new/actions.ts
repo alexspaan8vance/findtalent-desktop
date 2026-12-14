@@ -11,7 +11,7 @@ import {
 } from '@/lib/eightvance/job-sync';
 import { TenantNotConfiguredError } from '@/lib/eightvance/tenant-client';
 import { VanceError } from '@/lib/eightvance/errors';
-import { getAllowedTenantIds } from '@/lib/tenant-access';
+import { getProjectTargetableTenantIds } from '@/lib/tenant-access';
 import { createProjectSchema } from './schema';
 
 export type CreateProjectState = {
@@ -85,7 +85,7 @@ export async function createProjectAction(
   // IDOR guard: existence is not authorization. Reject any requested pool the
   // acting user/org may not target (would otherwise drive an arbitrary tenant's
   // 8vance creds). Same org-ownership scope as the candidate pool routes.
-  const allowedTenantIds = await getAllowedTenantIds(user.id, user.role);
+  const allowedTenantIds = await getProjectTargetableTenantIds(user.id, user.role);
   if (tenantIds.some((id) => !allowedTenantIds.has(id))) {
     return { ok: false, error: 'One of the selected pools is not available to you.' };
   }
@@ -111,6 +111,7 @@ export async function createProjectAction(
         skillsJson: data.skills,
         languagesJson: data.languages,
         educationLevel: data.educationLevel ?? null,
+        minYearsExperience: data.minYearsExperience || null,
         status: 'DRAFT',
         pools: {
           create: tenantIds.map((tenantId) => ({ tenantId, status: 'DRAFT' as const })),
@@ -127,11 +128,9 @@ export async function createProjectAction(
   }
 
   try {
-    // Min-years-experience is intentionally NOT persisted (no schema column;
-    // no migration allowed). Thread the parsed value straight into the
-    // immediate match so the created 8vance job carries the experience
-    // requirement. A later re-match (hydrate) has no column to read it back,
-    // which is acceptable for this opt-in, single-use signal.
+    // Min-years staat sinds de vingerafdruk ook op het project
+    // (minYearsExperience), zodat een rerun of saved-search dezelfde criteria
+    // opbouwt. Hier nog expliciet meegegeven voor de directe match.
     await syncProjectToVance(projectId, {
       minYearsExperience: data.minYearsExperience || undefined,
     });

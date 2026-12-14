@@ -18,6 +18,7 @@ import { userCanAccessProject } from '@/lib/org';
 import { enrichMatch } from '@/lib/match/hydrate';
 import { ProficiencyMeter } from '@/components/proficiency-meter';
 import { ScoreRing } from '@/components/score-ring';
+import { smoothScoreFromRaw } from '@/lib/candidate/score-smoothing';
 import type { AnonymizedTalent } from '@/lib/anonymize/types';
 import { displaySkillName } from '@/lib/anonymize/talent';
 import { hasActiveLock } from '@/lib/reveal/lock';
@@ -264,7 +265,11 @@ function CompareCard({
             {ts('fromPool', { name: col.tenantName })}
           </span>
         </div>
-        <ScoreRing score={col.score} />
+        {/* Smoothed 8vance-platform % (same scale as the shortlist ring and the
+            candidate→jobs view), not raw×100, so a match reads identically
+            across screens. Compare rows are real project/own-pool matches with
+            no cross-company sentinel, so a plain smooth is correct. */}
+        <ScoreRing score={smoothScoreFromRaw(col.score)} />
       </div>
 
       <CompareSection label={t('experience')}>

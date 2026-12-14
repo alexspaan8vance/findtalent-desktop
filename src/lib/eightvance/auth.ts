@@ -144,11 +144,19 @@ async function doRefresh(
     throw new VanceAuthError("/auth/token/client/", resp.status, redact(payload));
   }
   const token = payload as Partial<TokenResponse>;
-  if (!token || typeof token.access !== "string") {
+  // MATCH-26858: ACC serves the OAuth2 `access_token`, PROD still the legacy
+  // `access`. Accept both until PROD flips (fix version 2026.28).
+  const access =
+    typeof token?.access_token === "string" && token.access_token
+      ? token.access_token
+      : typeof token?.access === "string" && token.access
+        ? token.access
+        : null;
+  if (!access) {
     throw new VanceAuthError("/auth/token/client/", resp.status, redact(payload));
   }
   const entry: CacheEntry = {
-    access: token.access,
+    access,
     refresh: typeof token.refresh === "string" ? token.refresh : undefined,
     expEpochMs: Date.now() + TTL_MS,
   };

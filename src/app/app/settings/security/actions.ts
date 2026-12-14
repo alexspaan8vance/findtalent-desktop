@@ -3,6 +3,7 @@
 import { z } from 'zod';
 
 import { prisma } from '@/lib/db';
+import { env } from '@/lib/env';
 import {
   requireUser,
   verifyPassword,
@@ -10,6 +11,9 @@ import {
   createEmailChangeToken,
 } from '@/lib/auth-helpers';
 import { sendEmail } from '@/lib/email';
+import { getBrandConfig } from '@/lib/brand/config';
+import { authRateIdentity, consumeAuthRate } from '@/lib/auth-ratelimit';
+import { reportError } from '@/lib/observability/report';
 
 const passwordSchema = z
   .string()
@@ -31,6 +35,10 @@ const changePasswordSchema = z
   .refine((d) => d.password === d.confirm, {
     path: ['confirm'],
     message: 'Passwords do not match',
+  })
+  .refine((d) => d.password !== d.current, {
+    path: ['password'],
+    message: 'New password must be different from your current password',
   });
 
 export type PasswordState = {
@@ -60,6 +68,15 @@ export async function changePasswordAction(
       if (key === 'confirm') fieldErrors.confirm = issue.message;
     }
     return { ok: false, fieldErrors };
+  }
+
+  // This action verifies the CURRENT password, so without a bound it is an
+  // unlimited online guessing oracle against a live session — the one place a
+  // stolen-laptop / borrowed-session attacker can brute-force at leisure. The
+  // sign-in throttle does not cover it (that one counts failed LOGINS).
+  const rate = await consumeAuthRate('change-password', authRateIdentity({ userId: user.id }));
+  if (!rate.allowed) {
+    return { ok: false, error: 'rate_limited' };
   }
 
   const row = await prisma.user.findUnique({
@@ -143,21 +160,30 @@ export async function changeEmailAction(
   }
 
   const token = await createEmailChangeToken(user.id, newEmail);
-  const base = process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+  const base = env.NEXTAUTH_URL ?? 'http://localhost:3000';
   const url = `${base}/app/settings/security/confirm-email?token=${encodeURIComponent(token)}`;
 
-  await sendEmail({
-    to: newEmail,
-    subject: 'Confirm your new findtalent email address',
-    html: `
+  const brand = getBrandConfig().name;
+  // The token is already minted; a transport failure here would crash the
+  // action and leave the user staring at an error with no idea whether the
+  // change is pending. Report it and tell them plainly that the mail failed.
+  try {
+    await sendEmail({
+      to: newEmail,
+      subject: `Confirm your new ${brand} email address`,
+      html: `
       <div style="font-family: -apple-system, system-ui, sans-serif; max-width: 480px; margin: 0 auto;">
         <h2>Confirm your new email</h2>
-        <p>Click the link below to confirm this address as the new email for your findtalent account. It expires in 1 hour.</p>
+        <p>Click the link below to confirm this address as the new email for your ${brand} account. It expires in 1 hour.</p>
         <p><a href="${url}" style="display:inline-block;background:#111;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Confirm email</a></p>
         <p style="color:#666;font-size:13px">If you didn't request this, you can safely ignore this email.</p>
       </div>
     `,
-  });
+    });
+  } catch (err) {
+    reportError(err, { scope: 'change-email.email' });
+    return { ok: false, error: 'email_failed' };
+  }
 
   return { ok: true };
 }

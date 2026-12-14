@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -24,10 +24,13 @@ mkdirSync(dbDir, { recursive: true });
 const dbPath = path.join(dbDir, `worker-${workerId}.db`);
 process.env.DATABASE_URL = `file:${dbPath}`;
 
-if (!existsSync(dbPath)) {
-  execSync('npx prisma migrate deploy', {
-    env: { ...process.env, DATABASE_URL: `file:${dbPath}` },
-    stdio: 'pipe',
-    shell: process.platform === 'win32' ? 'cmd.exe' : undefined,
-  });
-}
+// Altijd draaien, niet alleen bij een nieuwe database. `migrate deploy` is
+// idempotent, en de vorige versie ("alleen als het bestand nog niet bestaat")
+// liet de suite stuk bij elke schemawijziging: de bestaande worker-db miste
+// dan de nieuwe kolom en elke create() faalde met een Prisma-fout die nergens
+// naar de echte oorzaak wees. De kosten zijn een paar honderd ms per worker.
+execSync('npx prisma migrate deploy', {
+  env: { ...process.env, DATABASE_URL: `file:${dbPath}` },
+  stdio: 'pipe',
+  shell: process.platform === 'win32' ? 'cmd.exe' : undefined,
+});

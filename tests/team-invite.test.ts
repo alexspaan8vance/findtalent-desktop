@@ -48,8 +48,27 @@ async function createOwner(name: string | null = 'Alex Owner'): Promise<string> 
     select: { id: true, email: true },
   });
   // Make them an OWNER of a fresh org.
+  //
+  // Met een Basic-abonnement (5 stoelen). Zonder abonnement is de grens 1 —
+  // dan blokkeert de stoelencontrole elke uitnodiging en testen deze cases
+  // niet meer wat ze horen te testen (het versturen van de e-mail). De grens
+  // zelf heeft een eigen test hieronder.
+  const plan = await prisma.plan.create({
+    data: {
+      stripePriceId: `price_${Math.random().toString(36).slice(2, 10)}`,
+      name: 'Basic',
+      priceEur: 249,
+      creditsPerPeriod: 2,
+      featuresJson: { tierKey: 'basic' },
+    },
+    select: { id: true },
+  });
   const org = await prisma.organization.create({
-    data: { name: 'Acme', members: { create: { userId: u.id, role: 'OWNER' } } },
+    data: {
+      name: 'Acme',
+      currentPlanId: plan.id,
+      members: { create: { userId: u.id, role: 'OWNER' } },
+    },
     select: { id: true },
   });
   await prisma.user.update({ where: { id: u.id }, data: { organizationId: org.id } });
@@ -190,5 +209,36 @@ describe('resendInviteAction', () => {
 
     expect(res).toEqual({ ok: false, reason: 'not_found' });
     expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('stoelenlimiet', () => {
+  it('weigert een tweede lid zonder abonnement', async () => {
+    const ownerId = await createOwner('Zonder Abo');
+    // mkOwner geeft een Basic-plan; hier halen we dat er bewust af zodat de
+    // organisatie op de gratis grens van 1 stoel staat.
+    await prisma.organization.updateMany({
+      where: { members: { some: { userId: ownerId } } },
+      data: { currentPlanId: null },
+    });
+
+    const fd = new FormData();
+    fd.set('email', 'collega@test.local');
+    const res = await inviteMemberAction(fd);
+
+    expect(res).toMatchObject({ ok: false, reason: 'seat_limit' });
+    if (!res.ok && res.reason === 'seat_limit') {
+      expect(res.seats).toEqual({ used: 1, limit: 1 });
+    }
+    // Niets aangemaakt: een geweigerde uitnodiging mag geen spoor achterlaten.
+    expect(await prisma.user.findUnique({ where: { email: 'collega@test.local' } })).toBeNull();
+  });
+
+  it('laat een tweede lid toe met een abonnement dat stoelen heeft', async () => {
+    await createOwner('Met Abo');
+    const fd = new FormData();
+    fd.set('email', 'collega2@test.local');
+    const res = await inviteMemberAction(fd);
+    expect(res.ok).toBe(true);
   });
 });

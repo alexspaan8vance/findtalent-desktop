@@ -20,7 +20,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const csrf = csrfCheck(req);
   if (csrf) return csrf;
 
-  const auth = await requireApiUser(req);
+  // Candidate/matching surface only: this fans out to a paid embed, so require
+  // the candidates grant rather than any logged-in account (no FE caller relies
+  // on the ungated path).
+  const auth = await requireApiUser(req, { candidates: true });
   if (auth.kind === 'response') return auth.response;
 
   const rl = await consumeCvRate(cvRateKey({ userId: auth.userId, ip: trustedClientIp(req.headers) }));

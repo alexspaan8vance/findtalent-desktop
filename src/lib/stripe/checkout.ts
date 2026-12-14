@@ -98,30 +98,38 @@ function defaultTrialPeriodDays(): number | undefined {
  * Look up the Stripe customer id for a user, creating one on Stripe and
  * persisting it if absent. Idempotent within a single user row.
  */
-export async function ensureStripeCustomer(userId: string): Promise<string> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
+export async function ensureStripeCustomer(organizationId: string): Promise<string> {
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
     select: {
       id: true,
-      email: true,
       name: true,
       stripeCustomerId: true,
+      // De eigenaar levert het factuuradres. NIET op `role` sorteren: SQLite
+      // bewaart de enum als tekst, dus MEMBER komt alfabetisch vóór OWNER.
+      members: {
+        where: { role: 'OWNER' },
+        orderBy: { createdAt: 'asc' },
+        take: 1,
+        select: { user: { select: { email: true, name: true } } },
+      },
     },
   });
-  if (!user) {
-    throw new Error(`User ${userId} not found`);
+  if (!org) {
+    throw new Error(`Organization ${organizationId} not found`);
   }
-  if (user.stripeCustomerId) {
-    return user.stripeCustomerId;
+  if (org.stripeCustomerId) {
+    return org.stripeCustomerId;
   }
 
+  const contact = org.members[0]?.user;
   const customer = await stripe.customers.create({
-    email: user.email,
-    name: user.name ?? undefined,
-    metadata: { userId: user.id },
+    email: contact?.email,
+    name: org.name || contact?.name || undefined,
+    metadata: { organizationId: org.id },
   });
-  await prisma.user.update({
-    where: { id: user.id },
+  await prisma.organization.update({
+    where: { id: org.id },
     data: { stripeCustomerId: customer.id },
   });
   return customer.id;
@@ -144,7 +152,7 @@ export interface CheckoutResult {
  * who paid without needing to wait for `customer.subscription.created`.
  */
 export async function createSubscriptionCheckout(
-  userId: string,
+  actor: { organizationId: string; userId: string },
   planKey: PlanKey,
   returnUrl: string,
   opts: { trialPeriodDays?: number } = {},
@@ -160,11 +168,12 @@ export async function createSubscriptionCheckout(
     );
   }
 
-  const customerId = await ensureStripeCustomer(userId);
+  const customerId = await ensureStripeCustomer(actor.organizationId);
 
   const metadata: SubscriptionMetadata = {
     kind: 'subscription',
-    userId,
+    organizationId: actor.organizationId,
+    userId: actor.userId,
     planKey,
   };
 
@@ -176,7 +185,8 @@ export async function createSubscriptionCheckout(
       // future invoice.* events back to the originating checkout.
       metadata: {
         kind: metadata.kind,
-        userId: metadata.userId,
+        organizationId: metadata.organizationId,
+        userId: metadata.userId ?? '',
         planKey: metadata.planKey,
       },
     };
@@ -199,7 +209,8 @@ export async function createSubscriptionCheckout(
     customer_update: { address: 'auto', name: 'auto' },
     metadata: {
       kind: metadata.kind,
-      userId: metadata.userId,
+      organizationId: metadata.organizationId,
+      userId: metadata.userId ?? '',
       planKey: metadata.planKey,
     },
     subscription_data: subscriptionData,
@@ -215,7 +226,7 @@ export async function createSubscriptionCheckout(
  * Create a one-off Checkout session for buying `quantity` extra credits.
  */
 export async function createCreditPackCheckout(
-  userId: string,
+  actor: { organizationId: string; userId: string },
   quantity: number,
   returnUrl: string,
 ): Promise<CheckoutResult> {
@@ -224,11 +235,12 @@ export async function createCreditPackCheckout(
   }
 
   const priceId = await getExtraCreditPriceId();
-  const customerId = await ensureStripeCustomer(userId);
+  const customerId = await ensureStripeCustomer(actor.organizationId);
 
   const metadata: CreditPackMetadata = {
     kind: 'credit_pack',
-    userId,
+    organizationId: actor.organizationId,
+    userId: actor.userId,
     credits: quantity,
   };
 
@@ -245,7 +257,8 @@ export async function createCreditPackCheckout(
     customer_update: { address: 'auto', name: 'auto' },
     metadata: {
       kind: metadata.kind,
-      userId: metadata.userId,
+      organizationId: metadata.organizationId,
+      userId: metadata.userId ?? '',
       // Stripe metadata is string-typed on the wire — coerce explicitly.
       credits: String(metadata.credits),
     },
@@ -294,13 +307,13 @@ async function findActiveSubscriptionId(
  * other's credits). Cheap-exits without hitting Stripe when the user has no
  * customer id yet (and never creates one just to check).
  */
-export async function hasActiveSubscription(userId: string): Promise<boolean> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
+export async function hasActiveSubscription(organizationId: string): Promise<boolean> {
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
     select: { stripeCustomerId: true },
   });
-  if (!user?.stripeCustomerId) return false;
-  const subscriptionId = await findActiveSubscriptionId(user.stripeCustomerId);
+  if (!org?.stripeCustomerId) return false;
+  const subscriptionId = await findActiveSubscriptionId(org.stripeCustomerId);
   return subscriptionId !== null;
 }
 

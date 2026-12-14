@@ -24,19 +24,18 @@ jobs:
         include:
           - os: windows-latest
             flag: --win
-          # Apple Silicon (M1/M2/M3/M4). macos-14+ runners are arm64.
-          - os: macos-14
+          # Apple Silicon (M1/M2/M3/M4). macos-15 runners are arm64 (macos-14 is retired).
+          - os: macos-15
             flag: --mac
-          # Intel Macs. macos-13 runners are x64.
-          - os: macos-13
-            flag: --mac
+          # Intel (macos-13) dropped: GitHub retired that runner image, the job
+          # only sat queued until cancelled. Re-add a macos-*-intel runner if needed.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Sync version to tag

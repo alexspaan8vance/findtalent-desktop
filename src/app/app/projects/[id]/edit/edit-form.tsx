@@ -111,6 +111,8 @@ export interface EditProjectInitial {
   skills: SkillRow[];
   languages: LanguageOption[];
   educationLevel: string | null;
+  /** Opgeslagen min-jaren (0 = geen eis), zodat opslaan de eis niet wist. */
+  minYearsExperience: number;
 }
 
 // Proficiency slider 1..5 → reference ids 23..27 (mirrors the create wizard).
@@ -347,7 +349,9 @@ export function EditProjectForm({
   const [functionLevel, setFunctionLevel] = useState<number | null>(
     initial.functionLevel,
   );
-  const [minYearsExperience, setMinYearsExperience] = useState<number>(0);
+  const [minYearsExperience, setMinYearsExperience] = useState<number>(
+    initial.minYearsExperience,
+  );
   const [location, setLocation] = useState<LocationOption | null>(
     initial.locationCity
       ? {

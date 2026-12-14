@@ -112,7 +112,7 @@ export function NewCompanyForm(): React.ReactElement {
       onSubmit={onSubmit}
       className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6"
     >
-      <Field label="Slug" hint="Used in URLs — lowercase, e.g. bluecircle, ukraine2work">
+      <Field label="Slug" hint="Used in URLs — lowercase, e.g. acme, globex">
         <input
           name="slug"
           required

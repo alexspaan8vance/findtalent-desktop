@@ -1,27 +1,64 @@
 import Link from 'next/link';
 import { getTranslations } from 'next-intl/server';
 
-import { prisma } from '@/lib/db';
-import { consumeSignupToken } from '@/lib/auth-helpers';
+import { peekSignupToken } from '@/lib/auth-helpers';
+import { confirmEmailAction } from './actions';
 
-type SearchParams = Promise<{ token?: string; from?: string }>;
+type SearchParams = Promise<{ token?: string; from?: string; status?: string }>;
+
+/**
+ * Email verification landing page.
+ *
+ * The link in the email lands here with a token, and this page only READS that
+ * token — confirming is a POST through `confirmEmailAction`. Mail security
+ * gateways and link previews fetch every URL in a message before delivery; when
+ * the GET consumed the token, the recipient's own click always arrived second
+ * and showed "invalid or already used".
+ *
+ * `?status=` renders the outcome after the POST redirect, so the result page
+ * carries no token and survives a reload.
+ */
+export const dynamic = 'force-dynamic';
 
 export default async function VerifyEmailPage({
   searchParams,
 }: {
   searchParams: SearchParams;
 }) {
-  const { token, from } = await searchParams;
+  const { token, from, status } = await searchParams;
   const t = await getTranslations('auth');
+
+  if (status === 'done') {
+    const next = from === 'signup' ? '/billing/choose-plan' : '/login';
+    return (
+      <Layout title={t('verifyDoneTitle')}>
+        <p className="text-sm text-zinc-600">
+          {next === '/billing/choose-plan'
+            ? t('verifyDonePickPlan')
+            : t('verifyDoneSignIn')}
+        </p>
+        <Link
+          href={next}
+          className="mt-6 inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white"
+        >
+          {t('verifyContinue')}
+        </Link>
+      </Layout>
+    );
+  }
+
+  if (status === 'expired' || status === 'invalid') {
+    return <InvalidLink expired={status === 'expired'} t={t} />;
+  }
 
   if (!token) {
     return (
       <Layout title={t('verifyCheckTitle')}>
         <p className="text-sm text-zinc-600">{t('verifyCheckBody')}</p>
         <p className="mt-6 text-xs text-zinc-500">
-          Wrong account?{' '}
+          {t('verifyWrongAccount')}{' '}
           <Link href="/signup" className="underline">
-            Start over
+            {t('verifyStartOver')}
           </Link>
           .
         </p>
@@ -29,42 +66,56 @@ export default async function VerifyEmailPage({
     );
   }
 
-  const result = await consumeSignupToken(token);
-  if (!result.ok) {
-    return (
-      <Layout title="Verification link invalid">
-        <p className="text-sm text-zinc-600">
-          {result.reason === 'expired'
-            ? 'This link has expired. Sign up again to get a fresh one.'
-            : 'This link is not valid. It may have been used already.'}
-        </p>
-        <Link
-          href="/signup"
-          className="mt-6 inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white"
-        >
-          Sign up
-        </Link>
-      </Layout>
-    );
+  const peek = await peekSignupToken(token);
+  if (!peek.ok) {
+    return <InvalidLink expired={peek.reason === 'expired'} t={t} />;
   }
 
-  await prisma.user.update({
-    where: { email: result.email },
-    data: { emailVerifiedAt: new Date() },
-  });
-
-  const next = from === 'signup' ? '/billing/choose-plan' : '/login';
   return (
-    <Layout title={t('verifyDoneTitle')}>
+    <Layout title={t('verifyConfirmTitle')}>
+      <p className="text-sm text-zinc-600">{t('verifyConfirmBody')}</p>
+      <form action={confirmEmailAction} className="mt-6">
+        <input type="hidden" name="token" value={token} />
+        {from === 'signup' ? <input type="hidden" name="from" value="signup" /> : null}
+        <button
+          type="submit"
+          className="inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white"
+        >
+          {t('verifyConfirmCta')}
+        </button>
+      </form>
+    </Layout>
+  );
+}
+
+function InvalidLink({
+  expired,
+  t,
+}: {
+  expired: boolean;
+  t: Awaited<ReturnType<typeof getTranslations<'auth'>>>;
+}) {
+  return (
+    <Layout title={t('verifyInvalidTitle')}>
       <p className="text-sm text-zinc-600">
-        {next === '/billing/choose-plan' ? t('verifyDonePickPlan') : t('verifyDoneSignIn')}
+        {expired ? t('verifyInvalidExpired') : t('verifyInvalidUsed')}
       </p>
-      <Link
-        href={next}
-        className="mt-6 inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white"
-      >
-        {t('verifyContinue')}
-      </Link>
+      <div className="mt-6 flex flex-wrap gap-3">
+        <Link
+          href="/login"
+          className="inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white"
+        >
+          {t('verifyInvalidSignIn')}
+        </Link>
+        {/* The resend form lives on /verify-email-sent (there is no standalone
+            /resend-verification route — only its action + form component). */}
+        <Link
+          href="/verify-email-sent"
+          className="inline-block rounded-lg border border-zinc-300 px-4 py-2 text-sm text-zinc-800"
+        >
+          {t('verifyInvalidResend')}
+        </Link>
+      </div>
     </Layout>
   );
 }

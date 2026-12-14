@@ -84,6 +84,8 @@ export async function hasActiveLock(
 
 export interface AcquireRevealOpts {
   userId: string;
+  /** Het saldo is van het team; userId blijft voor toerekening. */
+  organizationId: string;
   projectId: string;
   tenantId: string;
   eightvanceTalentId: number;
@@ -94,10 +96,10 @@ export interface AcquireRevealOpts {
 /**
  * Atomic credit-spend + lock acquire. Throws:
  *   - `LockExistsError` if another user in the same tenant holds the lock.
- *   - `InsufficientCreditsError` if the user has 0 credits.
+ *   - `InsufficientCreditsError` if the ORGANISATION has 0 credits.
  */
 export async function acquireReveal(opts: AcquireRevealOpts): Promise<Reveal> {
-  const { tenantId, eightvanceTalentId, userId, projectId } = opts;
+  const { tenantId, eightvanceTalentId, userId, organizationId, projectId } = opts;
   const key = { tenantId_eightvanceTalentId: { tenantId, eightvanceTalentId } };
 
   return prisma.$transaction(async (tx) => {
@@ -153,7 +155,12 @@ export async function acquireReveal(opts: AcquireRevealOpts): Promise<Reveal> {
     // with no valid linked Reveal. The only no-spend path is returning an
     // existing valid Reveal, which already returned above. ---
     if (claimed) {
-      await spendCreditOn(tx, userId, `reveal:${projectId}:${eightvanceTalentId}`, 'REVEAL');
+      await spendCreditOn(
+        tx,
+        { organizationId, userId },
+        `reveal:${projectId}:${eightvanceTalentId}`,
+        'REVEAL',
+      );
     }
 
     // --- Create the reveal (append-only history; the active lock above is the

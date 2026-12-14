@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { getTranslations } from 'next-intl/server';
 
 import { prisma } from '@/lib/db';
+import { getBrandConfig } from '@/lib/brand/config';
 
 import {
   updateTenantLocaleAction,
@@ -23,6 +24,7 @@ export default async function TenantDetailPage({ params }: PageProps) {
     include: { _count: { select: { projectPools: true, matches: true } } },
   });
   if (!tenant) notFound();
+  const brand = getBrandConfig().name;
 
   return (
     <div className="space-y-6">
@@ -114,7 +116,7 @@ export default async function TenantDetailPage({ params }: PageProps) {
         <p className="mt-1 text-sm text-zinc-600">
           Which talents show up under <strong>Candidates</strong>: the complete
           8vance talent pool, or only the candidates registered through
-          findtalent. This affects the list view only — projects always match
+          {' '}{brand}. This affects the list view only — projects always match
           against the complete talent pool.
         </p>
         <form

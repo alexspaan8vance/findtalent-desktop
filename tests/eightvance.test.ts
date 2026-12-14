@@ -80,6 +80,60 @@ describe('VanceClient auth + token cache', () => {
     expect(dataCount).toBe(2);
   });
 
+  // MATCH-26858 — /auth/token/client/ became OAuth2-compliant. ACC already
+  // returns `access_token`; PROD still returns `access` until 2026.28. Both
+  // shapes must mint a usable bearer, and a body with neither must fail loud.
+  it('accepts the OAuth2 access_token shape', async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === TOKEN_URL) {
+        return jsonResponse({
+          access_token: 'oauth-tok',
+          token_type: 'Bearer',
+          expires_in: 600,
+          scope: 'read write',
+        });
+      }
+      return jsonResponse({ id: 1, company: 34231, title: 'ok' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const c = makeClient();
+
+    await c.job.get(1);
+
+    const dataCall = fetchMock.mock.calls.find((args) => args[0] !== TOKEN_URL);
+    const headers = (dataCall?.[1] as RequestInit | undefined)?.headers as
+      | Record<string, string>
+      | undefined;
+    expect(headers?.Authorization).toBe('Bearer oauth-tok');
+  });
+
+  it('prefers access_token when a body carries both fields', async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === TOKEN_URL) return jsonResponse({ access_token: 'new', access: 'old' });
+      return jsonResponse({ id: 1, company: 34231, title: 'ok' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const c = makeClient();
+
+    await c.job.get(1);
+
+    const dataCall = fetchMock.mock.calls.find((args) => args[0] !== TOKEN_URL);
+    const headers = (dataCall?.[1] as RequestInit | undefined)?.headers as
+      | Record<string, string>
+      | undefined;
+    expect(headers?.Authorization).toBe('Bearer new');
+  });
+
+  it('throws VanceAuthError when the token body has neither field', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === TOKEN_URL) return jsonResponse({ token_type: 'Bearer', expires_in: 600 });
+      return jsonResponse({ id: 1, company: 34231, title: 'ok' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const c = makeClient();
+    await expect(c.job.get(1)).rejects.toBeInstanceOf(VanceAuthError);
+  });
+
   it('throws VanceAuthError on a second 401 after refresh', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url === TOKEN_URL) return jsonResponse({ access: 'tok' });

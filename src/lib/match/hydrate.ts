@@ -229,7 +229,9 @@ async function runHydrate(projectId: string): Promise<HydrateResult> {
         reportError(err, { area: 'match.hydrate', phase: 'sync', tenantId: pool.tenantId });
         await prisma.projectPool
           .update({ where: { id: pool.id }, data: { status: 'FAILED' } })
-          .catch(() => {});
+          .catch((err) => {
+            reportError(err, { area: 'match.hydrate.mark-failed', phase: 'sync', tenantId: pool.tenantId });
+          });
         perPool.push({ tenantId: pool.tenantId, status: 'failed', count: cached });
       }
       continue;
@@ -322,7 +324,9 @@ async function runHydrate(projectId: string): Promise<HydrateResult> {
       reportError(err, { area: 'match.hydrate', phase: 'native', tenantId: pool.tenantId });
       await prisma.projectPool
         .update({ where: { id: pool.id }, data: { status: 'FAILED' } })
-        .catch(() => {});
+        .catch((err) => {
+          reportError(err, { area: 'match.hydrate.mark-failed', phase: 'native', tenantId: pool.tenantId });
+        });
       perPool.push({ tenantId: pool.tenantId, status: 'failed', count: cached });
     }
   }

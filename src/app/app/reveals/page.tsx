@@ -16,6 +16,7 @@ import { getLocale, getTranslations } from 'next-intl/server';
 
 import { requireUser } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/db';
+import { billingForUser } from '@/lib/billing';
 import { availableCredits } from '@/lib/credits';
 
 export const dynamic = 'force-dynamic';
@@ -49,11 +50,8 @@ export default async function RevealsPage(): Promise<React.ReactElement> {
   const now = new Date();
   const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-  const [user, reveals, spendAgg, revealsThisPeriod] = await Promise.all([
-    prisma.user.findUniqueOrThrow({
-      where: { id: session.id },
-      select: { creditsBalance: true, purchasedCredits: true },
-    }),
+  const [user, reveals, spendAgg, revealsThisPeriod, revealsTotal] = await Promise.all([
+    billingForUser(session.id),
     prisma.reveal.findMany({
       where: { userId: session.id },
       orderBy: { revealedAt: 'desc' },
@@ -77,6 +75,10 @@ export default async function RevealsPage(): Promise<React.ReactElement> {
       _count: true,
     }),
     prisma.reveal.count({ where: { userId: session.id, revealedAt: { gte: periodStart } } }),
+    // Total reveals = every Reveal row for this user. Free inbound-application
+    // reveals create a Reveal with NO credit transaction, so counting Reveal
+    // rows (not REVEAL transactions) matches the dashboard's reveal count.
+    prisma.reveal.count({ where: { userId: session.id } }),
   ]);
 
   // Resolve opaqueId per reveal via the Match unique key
@@ -99,7 +101,6 @@ export default async function RevealsPage(): Promise<React.ReactElement> {
 
   const credits = availableCredits(user);
   const spentTotal = Math.abs(spendAgg._sum.delta ?? 0);
-  const spendCount = spendAgg._count;
 
   // App locale (not the server's default) so NL shows "3 jul 2026".
   const dateFmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -118,7 +119,7 @@ export default async function RevealsPage(): Promise<React.ReactElement> {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label={t('statCredits')} value={credits} hint={t('statCreditsHint')} />
         <StatCard label={t('statSpent')} value={spentTotal} hint={t('statSpentHint')} />
-        <StatCard label={t('statTotal')} value={spendCount} />
+        <StatCard label={t('statTotal')} value={revealsTotal} />
         <StatCard label={t('statPeriod')} value={revealsThisPeriod} hint={t('statPeriodHint')} />
       </div>
 

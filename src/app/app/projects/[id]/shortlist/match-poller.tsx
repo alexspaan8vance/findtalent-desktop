@@ -39,16 +39,43 @@ export function MatchPoller({ projectId, hasRows }: Props) {
   // "still working — reload" control instead of silently dead-ending.
   const [capped, setCapped] = useState<boolean>(false);
   const started = useRef(false);
+  // Wandkloktijd als bron voor de teller. Een opgehoogde counter loopt achter
+  // zodra de browser de timer knijpt (achtergrondtabblad: ~1x per minuut), en
+  // dan liegt "Bezig met matchen… 138s" over hoe lang het al duurt.
+  const startedAt = useRef<number | null>(null);
+  // Handvatten om een wachtende poll af te breken en meteen opnieuw te vragen
+  // zodra het tabblad weer op de voorgrond komt.
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollNow = useRef<(() => void) | null>(null);
+  // router en t wisselen van identiteit bij elke render. Stonden ze in de
+  // dependency-array van de polling-effect, dan brak React dat effect elke
+  // render af en startte het opnieuw — waarna de started-guard hem meteen liet
+  // terugkeren zonder een nieuwe poll te plannen. Resultaat: /status werd nooit
+  // (of hooguit een keer) opgevraagd, het paneel bevroor op de eerste waarde en
+  // settelde nooit. Hier in refs, zodat het effect echt eenmalig is.
+  const routerRef = useRef(router);
+  const tRef = useRef(t);
   // Track the last count we refreshed on so we only re-render the route when
   // genuinely new matches arrive (avoids refresh storms while polling).
   const lastRefreshCount = useRef(0);
+
+  useEffect(() => {
+    routerRef.current = router;
+    tRef.current = t;
+  });
 
   // Live elapsed counter so the user sees the match is actively working. STOPS
   // once the match is done OR the poller gave up (capped / session lost) — so a
   // stale/abandoned tab never sits there counting "Matching… 1242s" forever.
   useEffect(() => {
     if (done || capped) return;
-    const id = setInterval(() => setElapsed((s) => s + 1), 1000);
+    // Lazy zetten: Date.now() tijdens render is onzuiver (react-compiler).
+    if (startedAt.current === null) startedAt.current = Date.now();
+    const begin = startedAt.current;
+    const id = setInterval(
+      () => setElapsed(Math.round((Date.now() - begin) / 1000)),
+      1000,
+    );
     return () => clearInterval(id);
   }, [done, capped]);
 
@@ -80,12 +107,12 @@ export function MatchPoller({ projectId, hasRows }: Props) {
             // settle to bring in any final stragglers.
             if (data.matchCount > lastRefreshCount.current) {
               lastRefreshCount.current = data.matchCount;
-              router.refresh();
+              routerRef.current.refresh();
             }
             if (data.settled) {
               setDone(true);
               setProgress(100);
-              router.refresh();
+              routerRef.current.refresh();
               return;
             }
           }
@@ -106,14 +133,14 @@ export function MatchPoller({ projectId, hasRows }: Props) {
       // 60 fast polls + 60 slow polls @5s ≈ 5 more minutes of background polling.
       const SLOW_CAP_POLLS = 120;
       if (polls < FAST_POLLS) {
-        setTimeout(tick, polls < 8 ? 2000 : 3000);
+        pending.current = setTimeout(tick, polls < 8 ? 2000 : 3000);
       } else if (polls < SLOW_CAP_POLLS) {
         // Past the fast window: surface a soft note but keep polling slowly.
-        setNote(t('matchingSlow'));
-        setTimeout(tick, 5000);
+        setNote(tRef.current('matchingSlow'));
+        pending.current = setTimeout(tick, 5000);
       } else {
         // Generous overall cap reached — stop polling and let the user act.
-        setNote(t('matchingSlow'));
+        setNote(tRef.current('matchingSlow'));
         setCapped(true);
       }
     }
@@ -124,16 +151,40 @@ export function MatchPoller({ projectId, hasRows }: Props) {
       cache: 'no-store',
     })
       .then(() => {
-        if (!cancelled) router.refresh();
+        if (!cancelled) routerRef.current.refresh();
       })
       .catch(() => {});
+    pollNow.current = tick;
     // Fire the first poll quickly so the earliest results surface fast.
-    setTimeout(tick, 900);
+    pending.current = setTimeout(tick, 900);
 
     return () => {
       cancelled = true;
+      if (pending.current) clearTimeout(pending.current);
+      pollNow.current = null;
     };
-  }, [projectId, router, t]);
+  }, [projectId]);
+
+  // Meteen opnieuw vragen zodra het tabblad terugkomt.
+  //
+  // Browsers knijpen timers in een achtergrondtabblad af tot ongeveer een keer
+  // per minuut, en schorten ze soms helemaal op. Wie dit paneel opent en dan
+  // naar een ander tabblad gaat — precies wat je doet terwijl je wacht — laat
+  // de pollcyclus dus vrijwel stilvallen. De match is server-side al lang
+  // settled, maar het paneel blijft "Bezig met matchen…" tonen met de laatste
+  // stand die het kende, tot de volgende geknepen poll toevallig afgaat.
+  // Zonder deze handler kan dat minuten duren en lijkt het product kapot.
+  useEffect(() => {
+    if (done || capped) return;
+    function onVisible(): void {
+      if (document.visibilityState !== 'visible') return;
+      if (!pollNow.current) return;
+      if (pending.current) clearTimeout(pending.current);
+      pollNow.current();
+    }
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [done, capped]);
 
   // "Fake" psychological easing: the bar shoots up toward the middle quickly,
   // then parks just past it — which reads as SHORTER than a bar that crawls

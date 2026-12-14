@@ -10,14 +10,18 @@ export type PlanKey = (typeof PLAN_KEYS)[number];
 
 export const SubscriptionMetadataSchema = z.object({
   kind: z.literal('subscription'),
-  userId: z.string().min(1),
+  // Het abonnement is van de ORGANISATIE. `userId` blijft erbij voor
+  // toerekening ("wie klikte af"), maar is niet waar het saldo op landt.
+  organizationId: z.string().min(1),
+  userId: z.string().min(1).optional(),
   planKey: z.enum(PLAN_KEYS),
 });
 export type SubscriptionMetadata = z.infer<typeof SubscriptionMetadataSchema>;
 
 export const CreditPackMetadataSchema = z.object({
   kind: z.literal('credit_pack'),
-  userId: z.string().min(1),
+  organizationId: z.string().min(1),
+  userId: z.string().min(1).optional(),
   // Stripe metadata values are always strings on the wire; coerce.
   credits: z.coerce.number().int().positive(),
 });

@@ -3,7 +3,8 @@ import { Prisma } from '@prisma/client';
 import { NextResponse } from 'next/server';
 
 import { prisma } from '@/lib/db';
-import { grantCredits } from '@/lib/credits';
+import { env } from '@/lib/env';
+import { facturatieContact, grantCredits } from '@/lib/credits';
 import { notify } from '@/lib/notifications/deliver';
 import { stripe } from '@/lib/stripe/client';
 import { CheckoutMetadataSchema } from '@/lib/stripe/types';
@@ -182,7 +183,7 @@ async function handleCheckoutSessionCompleted(
     // double-grant: the second insert collides on the idempotencyKey and is a
     // no-op.
     await grantCredits(
-      meta.userId,
+      meta.organizationId,
       meta.credits,
       session.id,
       'PURCHASE',
@@ -196,8 +197,8 @@ async function handleCheckoutSessionCompleted(
   // a Stripe-linked record before any invoice arrives.
   const customer = customerIdOf(session.customer);
   if (customer) {
-    await prisma.user.update({
-      where: { id: meta.userId },
+    await prisma.organization.update({
+      where: { id: meta.organizationId },
       data: { stripeCustomerId: customer },
     });
   }
@@ -217,11 +218,11 @@ async function handleSubscriptionUpsert(
   const customerId = customerIdOf(subscription.customer);
   if (!customerId) return;
 
-  const user = await prisma.user.findFirst({
+  const org = await prisma.organization.findFirst({
     where: { stripeCustomerId: customerId },
     select: { id: true },
   });
-  if (!user) return;
+  if (!org) return;
 
   // Mirror Stripe's subscription status into our soft-gate flag. We map the
   // Stripe states we care about; an `active`/`trialing` subscription clears any
@@ -240,8 +241,8 @@ async function handleSubscriptionUpsert(
     data.subscriptionStatus = 'past_due';
   }
 
-  await prisma.user.update({
-    where: { id: user.id },
+  await prisma.organization.update({
+    where: { id: org.id },
     data,
   });
 }
@@ -263,25 +264,28 @@ async function handleSubscriptionDeleted(
   // amount actually zeroed, drifting the ledger. Reading in-tx keeps the wipe
   // delta consistent with the value we set to 0.
   await prisma.$transaction(async (tx) => {
-    const user = await tx.user.findFirst({
+    const org = await tx.organization.findFirst({
       where: { stripeCustomerId: customerId },
       select: { id: true, creditsBalance: true },
     });
-    if (!user) return;
+    if (!org) return;
 
-    await tx.user.update({
-      where: { id: user.id },
+    await tx.organization.update({
+      where: { id: org.id },
       data: {
         currentPlanId: null,
         creditsBalance: 0,
         subscriptionStatus: 'canceled',
       },
     });
-    if (user.creditsBalance > 0) {
+    // Grootboekrijen hebben een persoon nodig; een opzegging heeft er geen.
+    const toegerekend = await facturatieContact(tx, org.id);
+    if (org.creditsBalance > 0 && toegerekend) {
       await tx.creditTransaction.create({
         data: {
-          userId: user.id,
-          delta: -user.creditsBalance,
+          organizationId: org.id,
+          userId: toegerekend,
+          delta: -org.creditsBalance,
           reason: 'ADMIN_ADJUST',
           refId: `subscription-canceled:${subscription.id}`,
         },
@@ -329,21 +333,21 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
   const periodEnd = new Date(Number(periodEndEpoch) * 1000);
 
   await prisma.$transaction(async (tx) => {
-    const user = await tx.user.findFirst({
+    const org = await tx.organization.findFirst({
       where: { stripeCustomerId: customerId },
       select: { id: true, creditsBalance: true, creditsPeriodEnd: true },
     });
-    if (!user) {
-      // A paid invoice for a Stripe customer we can't map to any user is a
-      // MISCONFIG / data-drift, not an irrelevant event: throw (→500→retry)
-      // rather than silently ack and lose the paid period's grant.
-      reportError(new Error('invoice.paid: no user for stripe customer'), {
+    if (!org) {
+      // A paid invoice for a Stripe customer we can't map to any organisation
+      // is a MISCONFIG / data-drift, not an irrelevant event: throw
+      // (→500→retry) rather than silently ack and lose the paid period's grant.
+      reportError(new Error('invoice.paid: no organisation for stripe customer'), {
         area: 'stripe.invoice_paid',
-        reason: 'user_not_found',
+        reason: 'organization_not_found',
         customerId,
         invoiceId: invoice.id ?? null,
       });
-      throw new Error('invoice.paid: no user for stripe customer');
+      throw new Error('invoice.paid: no organisation for stripe customer');
     }
 
     // Idempotency for the period grant. `claimEvent` already dedupes on the
@@ -354,24 +358,24 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
     // grant for this period happened — skip it. A genuine renewal carries a NEW
     // period end, so the legitimate reset still runs.
     if (
-      user.creditsPeriodEnd &&
-      user.creditsPeriodEnd.getTime() === periodEnd.getTime()
+      org.creditsPeriodEnd &&
+      org.creditsPeriodEnd.getTime() === periodEnd.getTime()
     ) {
       // eslint-disable-next-line no-console
       console.log('[stripe-webhook] invoice.paid skipped (period already granted)', {
         invoiceId: invoice.id,
-        userId: user.id,
+        organizationId: org.id,
         periodEnd: periodEnd.toISOString(),
       });
       return;
     }
 
-    const oldBalance = user.creditsBalance;
+    const oldBalance = org.creditsBalance;
     const newBalance = plan.creditsPerPeriod;
     const delta = newBalance - oldBalance;
 
-    await tx.user.update({
-      where: { id: user.id },
+    await tx.organization.update({
+      where: { id: org.id },
       data: {
         currentPlanId: plan.id,
         creditsBalance: newBalance,
@@ -384,14 +388,18 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
     // Always write a ledger row, even when delta is zero, so the invoice id
     // is traceable. `delta=0` documents a no-op reset (e.g. renewal of a
     // plan that was already at the period's credit amount).
-    await tx.creditTransaction.create({
-      data: {
-        userId: user.id,
-        delta,
-        reason: 'SUBSCRIPTION_GRANT',
-        refId: invoice.id ?? null,
-      },
-    });
+    const toegerekend = await facturatieContact(tx, org.id);
+    if (toegerekend) {
+      await tx.creditTransaction.create({
+        data: {
+          organizationId: org.id,
+          userId: toegerekend,
+          delta,
+          reason: 'SUBSCRIPTION_GRANT',
+          refId: invoice.id ?? null,
+        },
+      });
+    }
   });
 }
 
@@ -408,22 +416,26 @@ async function handleInvoicePaymentFailed(
 ): Promise<void> {
   const customerId = customerIdOf(invoice.customer);
   if (!customerId) return;
-  const user = await prisma.user.findFirst({
+  const org = await prisma.organization.findFirst({
     where: { stripeCustomerId: customerId },
     select: { id: true },
   });
-  if (!user) return;
+  if (!org) return;
 
   // Engage the soft gate: mark the account past_due so NEW reveals are blocked
   // (read access + existing reveals are unaffected — see lock.ts / actions.ts).
-  await prisma.user.update({
-    where: { id: user.id },
+  await prisma.organization.update({
+    where: { id: org.id },
     data: { subscriptionStatus: 'past_due' },
   });
 
+  // De betaalmelding gaat naar de eigenaar: die houdt het abonnement aan.
+  const ontvanger = await facturatieContact(prisma, org.id);
+  if (!ontvanger) return;
+
   // The Billing Portal link the user needs to fix their card. Use the
   // hosted-portal route on our own domain (it creates a session on click).
-  const base = process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+  const base = env.NEXTAUTH_URL ?? 'http://localhost:3000';
   // Escape before interpolating into the email href: NEXTAUTH_URL is admin-set
   // but Zod .url() permits quotes, so escape defensively to prevent attribute
   // breakout / HTML injection in the outgoing email.
@@ -436,7 +448,7 @@ async function handleInvoicePaymentFailed(
   // notify() handles per-user prefs + records the in-app row + sends email.
   // Payload stores only non-sensitive ids/amounts (no PII, no card data).
   await notify({
-    userId: user.id,
+    userId: ontvanger,
     type: 'payment_failed',
     payload: {
       invoiceId: invoice.id ?? null,
@@ -456,7 +468,7 @@ async function handleInvoicePaymentFailed(
   // eslint-disable-next-line no-console
   console.log('[stripe-webhook] dunning notice sent', {
     invoiceId: invoice.id,
-    userId: user.id,
+    organizationId: org.id,
   });
 }
 

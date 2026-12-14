@@ -19,9 +19,10 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { OrgRole } from '@prisma/client';
+import { OrgRole, Prisma } from '@prisma/client';
 
 import { prisma } from '@/lib/db';
+import { seatCheckForOrg } from '@/lib/seats';
 import { requireUser } from '@/lib/auth-helpers';
 import { getOrCreateUserOrg } from '@/lib/org';
 import { sendEmail } from '@/lib/email';
@@ -47,7 +48,10 @@ export type TeamActionResult =
         | 'self'
         | 'not_found'
         | 'last_owner'
+        | 'seat_limit'
         | 'internal';
+      /** Alleen bij seat_limit: gebruikt / toegestaan, voor de melding. */
+      seats?: { used: number; limit: number | null };
     };
 
 /**
@@ -117,6 +121,16 @@ export async function inviteMemberAction(formData: FormData): Promise<TeamAction
 
   if (email === session.email.toLowerCase()) return { ok: false, reason: 'self' };
 
+  // Stoelengrens. Alles wat we verkopen wordt op teamniveau verbruikt — een
+  // teamgenoot hergebruikt een onthulde kandidaat gratis — dus zonder deze
+  // grens liften onbeperkt collega's mee op een gratis of klein abonnement.
+  // Vóór de Stripe-aanroepen en vóór de database-mutatie, zodat een geweigerde
+  // uitnodiging niets achterlaat.
+  const seats = await seatCheckForOrg(orgId);
+  if (!seats.allowed) {
+    return { ok: false, reason: 'seat_limit', seats: { used: seats.used, limit: seats.limit } };
+  }
+
   try {
     const existing = await prisma.user.findUnique({
       where: { email },
@@ -170,7 +184,13 @@ export async function inviteMemberAction(formData: FormData): Promise<TeamAction
     });
     revalidatePath('/app/settings/team');
     return { ok: true, kind: 'pending', emailSent, link: buildInviteLink(email) };
-  } catch {
+  } catch (err) {
+    // Concurrent invites of the same brand-new email race on the User/membership
+    // unique constraint; the loser hits Prisma P2002. The first invite already
+    // created the membership, so surface it as an existing member — not internal.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      return { ok: false, reason: 'already_member' };
+    }
     return { ok: false, reason: 'internal' };
   }
 }

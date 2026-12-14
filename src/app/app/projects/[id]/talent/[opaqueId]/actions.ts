@@ -13,6 +13,8 @@ import { revalidatePath } from 'next/cache';
 
 import { requireUser } from '@/lib/auth-helpers';
 import { prisma } from '@/lib/db';
+import { billingForUser } from '@/lib/billing';
+import { env } from '@/lib/env';
 import { getOrCreateUserOrg, userCanAccessProject } from '@/lib/org';
 import { encrypt, decrypt } from '@/lib/crypto';
 import { recordOutreach, hasOutreach } from '@/lib/outreach';
@@ -76,11 +78,8 @@ export async function revealAction(matchId: string): Promise<RevealActionResult>
   // Soft gate: block NEW reveals while the account is past_due (failed billing).
   // Read access and existing reveals stay intact — we only refuse a fresh spend.
   // Checked before any external 8vance call or credit transaction.
-  const billing = await prisma.user.findUnique({
-    where: { id: session.id },
-    select: { subscriptionStatus: true },
-  });
-  if (billing?.subscriptionStatus === 'past_due') {
+  const billing = await billingForUser(session.id);
+  if (billing.subscriptionStatus === 'past_due') {
     return {
       ok: false,
       reason: 'past_due',
@@ -205,6 +204,7 @@ export async function revealAction(matchId: string): Promise<RevealActionResult>
   try {
     const row = await acquireReveal({
       userId: session.id,
+      organizationId: billing.organizationId,
       projectId: match.projectId,
       tenantId: match.tenantId,
       eightvanceTalentId: tid,
@@ -218,7 +218,7 @@ export async function revealAction(matchId: string): Promise<RevealActionResult>
     // Fire a reveal-confirmation notification (subject to the user's prefs).
     // Payload carries only non-PII ids/counts — never the decrypted profile.
     const brand = process.env.BRAND_NAME ?? 'FindTalent';
-    const baseUrl = process.env.NEXTAUTH_URL ?? 'http://localhost:3000';
+    const baseUrl = env.NEXTAUTH_URL ?? 'http://localhost:3000';
     // The talent detail route is segment [opaqueId] — link by opaqueId, NOT
     // match.id, or the emailed link 404s (page queries where:{projectId,opaqueId}).
     const talentUrl = `${baseUrl}/app/projects/${match.projectId}/talent/${match.opaqueId}`;
@@ -312,21 +312,39 @@ export async function recordOutreachAction(
     return { ok: false, reason: 'not_found', message: 'Match not found' };
   }
 
-  // The current user must hold the active reveal lock — only then may we read
-  // the revealed PII to prefill the recruiter's mail draft.
+  // The PII must already be revealed to prefill the recruiter's mail draft —
+  // either the current user holds the active lock, OR a teammate revealed this
+  // talent on THIS project (a project-shared reveal the current user is viewing
+  // for free). Mirror revealAction's shared-reveal lookup so outreach works from
+  // a shared view instead of dead-ending on `not_revealed`. Access to the
+  // project was already verified above.
   const lock = await hasActiveLock(
     match.eightvanceTalentId,
     match.tenantId,
     session.id,
   );
-  if (!(lock.locked && lock.ownedByCurrentUser && lock.revealId)) {
+  let revealId: string | null =
+    lock.locked && lock.ownedByCurrentUser && lock.revealId ? lock.revealId : null;
+  if (!revealId) {
+    const sharedReveal = await prisma.reveal.findFirst({
+      where: {
+        projectId: match.projectId,
+        eightvanceTalentId: match.eightvanceTalentId,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { revealedAt: 'desc' },
+      select: { id: true },
+    });
+    revealId = sharedReveal?.id ?? null;
+  }
+  if (!revealId) {
     return { ok: false, reason: 'not_revealed' };
   }
 
   let revealedEmail: string | null = null;
   let candidateRef = '';
   const revealRow = await prisma.reveal.findUnique({
-    where: { id: lock.revealId },
+    where: { id: revealId },
     select: { piiPayloadEnc: true },
   });
   if (revealRow) {
@@ -359,7 +377,10 @@ export async function recordOutreachAction(
       // the outreach signature unless they deliberately set a name. `.trim() ||`
       // so an empty/whitespace name also falls through (?? would keep '').
       recruiterName: session.name?.trim() || process.env.BRAND_NAME?.trim() || 'FindTalent',
-      link: `${process.env.NEXTAUTH_URL ?? 'http://localhost:3000'}/app/projects/${match.projectId}/talent/${match.id}`,
+      // Link by opaqueId, NOT match.id — the route segment is [opaqueId] and
+      // the page queries where:{projectId, opaqueId}, so a match.id link 404s.
+      // Same fix as the reveal-confirmation URL above.
+      link: `${env.NEXTAUTH_URL ?? 'http://localhost:3000'}/app/projects/${match.projectId}/talent/${match.opaqueId}`,
     });
     const subject = rendered?.subject ?? `Opportunity: ${match.project.title}`;
     const bodyText = htmlToText(rendered?.html ?? '');

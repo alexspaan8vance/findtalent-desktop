@@ -20,7 +20,7 @@ import type { VanceClient } from '@/lib/eightvance/client';
 // (getOrCreateUserOrg moved out with getAllowedTenantIds into @/lib/tenant-access)
 // Authorization helper lives in a neutral lib module (no NextAuth/next-server
 // deps) so server-actions can import it without dragging this route module in.
-import { getAllowedTenantIds } from '@/lib/tenant-access';
+import { getAllowedTenantIds, getProjectTargetableTenantIds } from '@/lib/tenant-access';
 export { getAllowedTenantIds };
 
 interface SessionLike {
@@ -96,7 +96,7 @@ export async function requireApiUser(
   }
   // IDOR guard: existence is not authorization — the caller must be allowed to
   // target THIS tenant (same org-ownership scope as the candidate pool routes).
-  const allowed = await getAllowedTenantIds(user.id, user.role);
+  const allowed = await getProjectTargetableTenantIds(user.id, user.role);
   if (!allowed.has(tenant.id)) {
     return {
       kind: 'response',

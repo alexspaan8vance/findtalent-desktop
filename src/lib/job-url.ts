@@ -20,8 +20,28 @@ export function slugify(s: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-/** Hosts known to use the `/vacature/<jobId>-<slug>/` career-WP permalink. */
-const READABLE_VACANCY_HOSTS = new Set(['tjellens.nl', 'www.tjellens.nl']);
+/**
+ * Hosts known to use the `/vacature/<jobId>-<slug>/` career-WP permalink.
+ * Extensible without a deploy: `READABLE_VACANCY_HOSTS` (comma-separated hosts)
+ * is merged with the built-in default, so a newly-verified career-WP employer
+ * is a config change, not a code change. Entries are normalised (lowercased,
+ * `www.` tolerated by the lookup, which also checks the bare host).
+ */
+const DEFAULT_READABLE_VACANCY_HOSTS = ['tjellens.nl', 'www.tjellens.nl'];
+
+function readableVacancyHosts(): Set<string> {
+  const extra = (process.env.READABLE_VACANCY_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => h.length > 0);
+  const out = new Set(DEFAULT_READABLE_VACANCY_HOSTS);
+  for (const h of extra) {
+    out.add(h);
+    out.add(h.replace(/^www\./, ''));
+    out.add(`www.${h.replace(/^www\./, '')}`);
+  }
+  return out;
+}
 
 function trimOrNull(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
@@ -46,7 +66,7 @@ export function readableVacancyUrl(
   } catch {
     return null;
   }
-  if (!READABLE_VACANCY_HOSTS.has(host)) return null;
+  if (!readableVacancyHosts().has(host)) return null;
   const bare = host.replace(/^www\./, '');
   const slug = slugify(t);
   if (!slug) return null;

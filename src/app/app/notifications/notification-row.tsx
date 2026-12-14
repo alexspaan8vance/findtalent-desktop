@@ -30,7 +30,7 @@ export interface NotificationRowData {
  */
 export function NotificationRow({ data }: { data: NotificationRowData }): React.ReactElement {
   const t = useTranslations('notifications');
-  const [, startTransition] = useTransition();
+  const [isPending, startTransition] = useTransition();
 
   const inner = (
     <>
@@ -96,6 +96,21 @@ export function NotificationRow({ data }: { data: NotificationRowData }): React.
   return (
     <li className={rowClass} style={rowStyle}>
       {inner}
+      {data.isUnread && (
+        <button
+          type="button"
+          onClick={() =>
+            startTransition(() => {
+              void markNotificationReadAction(data.id);
+            })
+          }
+          disabled={isPending}
+          className="shrink-0 self-center rounded-md border px-2 py-1 text-xs font-medium transition hover:bg-[var(--ft-accent-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+          style={{ borderColor: 'var(--ft-border)', color: 'var(--ft-ink)' }}
+        >
+          {t('markRead')}
+        </button>
+      )}
     </li>
   );
 }

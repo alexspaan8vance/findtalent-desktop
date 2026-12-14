@@ -37,6 +37,8 @@ services:
       CRON_SECRET: ${CRON_SECRET:-}
       # --- Feature flags ---
       CV_SUGGESTIONS: ${CV_SUGGESTIONS:-}
+      # Sync-match: pagina's van 100 (1..10). Leeg/1 = alleen de eerste pagina.
+      MATCH_SYNC_MAX_PAGES: ${MATCH_SYNC_MAX_PAGES:-}
       # --- Branding ---
       BRAND_NAME: ${BRAND_NAME:-FindTalent}
       BRAND_PRIMARY_COLOR: ${BRAND_PRIMARY_COLOR:-#0f172a}

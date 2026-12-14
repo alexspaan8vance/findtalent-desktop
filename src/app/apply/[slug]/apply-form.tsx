@@ -32,12 +32,26 @@ export function ApplyForm({ slug }: { slug: string }) {
   // GDPR Art.13/14 — applicant consents to processing. Required to submit.
   const [consent, setConsent] = useState(false);
 
+  // Per-field inline validation. A field only shows its error once "touched"
+  // (blurred) or after a submit attempt — so the form doesn't scold on load.
+  const [touched, setTouched] = useState<{ name?: boolean; email?: boolean; consent?: boolean }>({});
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+
+  // Individual field-level validity (mirrors the server's zod rules).
+  const nameError = name.trim().length < 2 ? t('errorNameRequired') : null;
+  const emailError = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())
+    ? null
+    : t('errorEmailInvalid');
+  const consentError = consent ? null : t('errorConsentRequired');
+
+  // Show a field's error only after it's been touched or a submit was attempted.
+  const showName = (touched.name || submitAttempted) && nameError;
+  const showEmail = (touched.email || submitAttempted) && emailError;
+  const showConsent = (touched.consent || submitAttempted) && consentError;
+
   const canSubmit = useMemo(
-    () =>
-      name.trim().length >= 2 &&
-      /.+@.+\..+/.test(email.trim()) &&
-      consent,
-    [name, email, consent],
+    () => !nameError && !emailError && !consentError,
+    [nameError, emailError, consentError],
   );
 
   function reasonMessage(reason: Exclude<PublicApplyResult, { ok: true }>['reason']): string {
@@ -54,7 +68,11 @@ export function ApplyForm({ slug }: { slug: string }) {
   }
 
   function submit() {
+    setSubmitAttempted(true);
     setError(null);
+    // Block on inline validation; the per-field messages already point the user
+    // at what to fix, so no top banner is needed for these.
+    if (!canSubmit) return;
     startTransition(async () => {
       const res = await submitPublicApplicationAction(slug, {
         name: name.trim(),
@@ -103,12 +121,20 @@ export function ApplyForm({ slug }: { slug: string }) {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
+            onBlur={() => setTouched((s) => ({ ...s, name: true }))}
             placeholder={t('namePlaceholder')}
             maxLength={160}
             autoComplete="name"
+            aria-invalid={showName ? true : undefined}
+            aria-describedby={showName ? 'apply-name-error' : undefined}
             className="mt-1 block w-full rounded-lg border px-3 py-2 text-sm focus:outline-none"
-            style={{ borderColor: 'var(--ft-border-strong)' }}
+            style={{ borderColor: showName ? 'var(--ft-gap-line)' : 'var(--ft-border-strong)' }}
           />
+          {showName ? (
+            <p id="apply-name-error" role="alert" aria-live="polite" className="mt-1 text-xs" style={{ color: 'var(--ft-gap)' }}>
+              {nameError}
+            </p>
+          ) : null}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -121,12 +147,20 @@ export function ApplyForm({ slug }: { slug: string }) {
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              onBlur={() => setTouched((s) => ({ ...s, email: true }))}
               placeholder={t('emailPlaceholder')}
               maxLength={200}
               autoComplete="email"
+              aria-invalid={showEmail ? true : undefined}
+              aria-describedby={showEmail ? 'apply-email-error' : undefined}
               className="mt-1 block w-full rounded-lg border px-3 py-2 text-sm focus:outline-none"
-              style={{ borderColor: 'var(--ft-border-strong)' }}
+              style={{ borderColor: showEmail ? 'var(--ft-gap-line)' : 'var(--ft-border-strong)' }}
             />
+            {showEmail ? (
+              <p id="apply-email-error" role="alert" aria-live="polite" className="mt-1 text-xs" style={{ color: 'var(--ft-gap)' }}>
+                {emailError}
+              </p>
+            ) : null}
           </div>
           <div>
             <label htmlFor="apply-phone" className="block text-sm font-medium" style={{ color: 'var(--ft-ink)' }}>
@@ -187,6 +221,9 @@ export function ApplyForm({ slug }: { slug: string }) {
             type="checkbox"
             checked={consent}
             onChange={(e) => setConsent(e.target.checked)}
+            onBlur={() => setTouched((s) => ({ ...s, consent: true }))}
+            aria-invalid={showConsent ? true : undefined}
+            aria-describedby={showConsent ? 'apply-consent-error' : undefined}
             className="mt-0.5 h-4 w-4 rounded"
           />
           <span>
@@ -194,10 +231,17 @@ export function ApplyForm({ slug }: { slug: string }) {
             <span className="ml-1" style={{ color: 'var(--ft-gap)' }}>*</span>
           </span>
         </label>
+        {showConsent ? (
+          <p id="apply-consent-error" role="alert" aria-live="polite" className="mt-2 text-xs" style={{ color: 'var(--ft-gap)' }}>
+            {consentError}
+          </p>
+        ) : null}
       </div>
 
       {error ? (
         <div
+          role="alert"
+          aria-live="assertive"
           className="rounded-lg border px-4 py-3 text-sm"
           style={{
             background: 'var(--ft-gap-soft)',
@@ -212,7 +256,8 @@ export function ApplyForm({ slug }: { slug: string }) {
       <button
         type="button"
         onClick={submit}
-        disabled={!canSubmit || pending}
+        disabled={pending}
+        aria-disabled={!canSubmit || pending}
         className="w-full rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-40"
         style={{ background: 'var(--ft-accent)', color: 'var(--ft-accent-fg)' }}
       >

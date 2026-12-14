@@ -182,6 +182,9 @@ export default async function PoolTalentProfilePage({
               languages: live.languages,
               location: live.location,
               reachable: live.reachable,
+              // Surface the synced talent's live bio; the stored fallback is null
+              // on the pool read-through, so without this the About never showed.
+              about: typeof live.profile?.about_me === 'string' ? live.profile.about_me : null,
             }}
             labels={profileLabels}
           />

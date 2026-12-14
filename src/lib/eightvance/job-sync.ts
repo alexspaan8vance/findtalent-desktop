@@ -21,6 +21,9 @@ import type {
   JobEducationDegreeInput,
 } from "./types";
 import { prisma } from "@/lib/db";
+import { jobFingerprint } from "./job-fingerprint";
+import { pickMustHaveIndex } from "./must-have";
+import { resolveOwnSourceSlug } from "./source-resolver";
 import { vanceClientForTenant, TenantNotConfiguredError } from "./tenant-client";
 import { VanceError } from "./errors";
 
@@ -182,6 +185,9 @@ export async function syncProjectToVance(
       userId: true,
       title: true,
       functionNameId: true,
+      // Nodig om te kiezen welke skill de harde eis wordt wanneer de gebruiker
+      // er zelf geen aanwijst — zie pickMustHaveIndex.
+      functionNameLabel: true,
       functionLevel: true,
       locationCity: true,
       locationCountry: true,
@@ -190,12 +196,14 @@ export async function syncProjectToVance(
       skillsJson: true,
       languagesJson: true,
       educationLevel: true,
+      minYearsExperience: true,
       pools: {
         select: {
           id: true,
           tenantId: true,
           eightvanceJobId: true,
           eightvanceTaskId: true,
+          criteriaFingerprint: true,
           status: true,
           tenant: {
             select: {
@@ -246,24 +254,30 @@ export async function syncProjectToVance(
   // the net wide while still running the matcher.)
   const anyMustHave = skillRows.some((s) => s.must_have === true);
 
-  // Optional minimum years of experience (wizard role step, in-memory only).
-  // When set (>0), stamp it onto each skill's `experience` so the created
-  // 8vance job carries the requirement. When unset, leave `experience`
-  // undefined — the client defaults it (5) on attach, preserving prior
-  // behaviour exactly.
-  const rawMinYears = options.minYearsExperience;
+  // Optional minimum years of experience (wizard role step). When set (>0),
+  // stamp it onto each skill's `experience` so the created 8vance job carries
+  // the requirement. When unset, leave `experience` undefined — the client
+  // defaults it (5) on attach, preserving prior behaviour exactly.
+  // Zonder expliciete optie (rerun, saved-search) geldt de opgeslagen waarde
+  // van het project: anders verschilt de payload van die bij het aanmaken, mist
+  // de vingerafdruk en komt er een verse vacature ZONDER de eis.
+  const rawMinYears = options.minYearsExperience ?? project.minYearsExperience ?? undefined;
   const minYears =
     typeof rawMinYears === "number" && Number.isFinite(rawMinYears) && rawMinYears > 0
       ? Math.min(50, Math.round(rawMinYears))
       : undefined;
 
+  // Markeert de gebruiker geen enkele skill als verplicht, dan moet er toch een
+  // must-have zijn: 8vance filtert daarop. Welke dat wordt, was `i === 0` — de
+  // skill die toevallig vooraan stond. Op de DevOps-vacature "devoots" werd dat
+  // "Intercultural communications", waarna 8vance van 1440 talenten er 3
+  // overhield met scores 6, 5 en 3. Nu de skill die het dichtst bij de gekozen
+  // functienaam ligt; zonder treffer alsnog de eerste (het oude gedrag).
+  const mustHaveIndex = anyMustHave ? -1 : pickMustHaveIndex(skillRows, project.functionNameLabel);
   const skills: JobSkillInput[] = skillRows.map((s, i) => ({
     skill: s.id,
     proficiency_id: s.proficiency_id ?? DEFAULT_PROFICIENCY_ID,
-    // User-marked must-haves are honoured as-is. When the user marked NONE,
-    // promote only the first skill (i === 0) so the gate has its one required
-    // must_have without turning every skill into a hard filter.
-    must_have: anyMustHave ? (s.must_have ?? false) : i === 0,
+    must_have: anyMustHave ? (s.must_have ?? false) : i === mustHaveIndex,
     ...(minYears !== undefined ? { experience: minYears } : {}),
   }));
 
@@ -279,32 +293,53 @@ export async function syncProjectToVance(
     try {
       const client = await vanceClientForTenant(pool.tenantId);
 
+      // De payload wordt ALTIJD gebouwd, ook als er al een vacature is: hij is
+      // de bron van de vingerafdruk. Zo kan die nooit uiteenlopen met wat er
+      // daadwerkelijk verstuurd zou worden.
+      const payload: JobCreatePayload = {
+        company: pool.tenant.eightvanceCompanyId,
+        title: project.title,
+        function_level: project.functionLevel ?? DEFAULT_FUNCTION_LEVEL,
+        function_name: project.functionNameId,
+        status: 1,
+        detailed_location: {
+          city: project.locationCity,
+          country: project.locationCountry,
+          language_code: "en",
+          latitude: clampCoord(project.locationLat, "0"),
+          longitude: clampCoord(project.locationLng, "0"),
+        },
+        skills,
+        // Empty arrays are harmless (client loops are no-ops), so we always
+        // pass them — populated only when the wizard collected values.
+        languages,
+        education_degrees: educationDegrees,
+      };
+      const fingerprint = jobFingerprint(payload);
+
       let jobId = pool.eightvanceJobId ?? null;
-      if (jobId === null) {
-        const payload: JobCreatePayload = {
-          company: pool.tenant.eightvanceCompanyId,
-          title: project.title,
-          function_level: project.functionLevel ?? DEFAULT_FUNCTION_LEVEL,
-          function_name: project.functionNameId,
-          status: 1,
-          detailed_location: {
-            city: project.locationCity,
-            country: project.locationCountry,
-            language_code: "en",
-            latitude: clampCoord(project.locationLat, "0"),
-            longitude: clampCoord(project.locationLng, "0"),
-          },
-          skills,
-          // Empty arrays are harmless (client loops are no-ops), so we always
-          // pass them — populated only when the wizard collected values.
-          languages,
-          education_degrees: educationDegrees,
-        };
+      // Hermaken alleen als er nog geen vacature is, OF als de criteria echt
+      // zijn gewijzigd. Losse skills bijwerken kan niet (DELETE op een
+      // skill-subresource geeft 403), dus een wijziging betekent een verse
+      // vacature — maar een opslag zonder wijziging hoort er geen te maken.
+      //
+      // Een lege vingerafdruk naast een bestaande vacature betekent "van vóór
+      // deze functie": we weten niet met welke criteria (bv. min-jaren, nooit
+      // opgeslagen) die vacature is gemaakt. Dan hergebruiken zoals vroeger
+      // (rerun/saved-search), maar GEEN afdruk vastleggen — een afdruk van de
+      // huidige payload zou een vacature met andere criteria als "gelijk"
+      // merken. Een bewerking van zo'n pool wist het jobId (updateProjectAction),
+      // waarna hier een verse vacature mét afdruk ontstaat.
+      const legacy = jobId !== null && pool.criteriaFingerprint === null;
+      const gewijzigd = !legacy && pool.criteriaFingerprint !== fingerprint;
+      if (jobId === null || gewijzigd) {
         const created = await client.job.create(payload);
         jobId = created.id;
+      }
+      if (!legacy && (jobId !== pool.eightvanceJobId || pool.criteriaFingerprint !== fingerprint)) {
         await prisma.projectPool.update({
           where: { id: pool.id },
-          data: { eightvanceJobId: jobId },
+          data: { eightvanceJobId: jobId, criteriaFingerprint: fingerprint },
         });
       }
 
@@ -316,7 +351,19 @@ export async function syncProjectToVance(
       // Try async; fall back to sync when the credential lacks async scope.
       // For sync we store a sentinel task id so hydrate knows to call the
       // synchronous results endpoint instead of polling.
-      const matchSources = pool.tenant.ownSourceSlug ? [pool.tenant.ownSourceSlug] : [];
+      // Zonder eigen source-slug is `sources` leeg, geeft 8vance 401 en valt de
+      // aanroeper terug op de lokale noodranglijst — stil, en dus onopgemerkt.
+      // Daarom hier ontdekken en vastleggen in plaats van wachten tot iemand
+      // het in de admin invult.
+      const ownSource = await resolveOwnSourceSlug(client, {
+        tenantId: pool.tenantId,
+        tenantSlug: pool.tenant.slug,
+        current: pool.tenant.ownSourceSlug,
+      }, {
+        persist: (tenantId, slug) =>
+          prisma.tenant.update({ where: { id: tenantId }, data: { ownSourceSlug: slug } }),
+      });
+      const matchSources = ownSource ? [ownSource] : [];
       const started = await client.match.start(jobId, matchSources);
       const taskId =
         started.mode === "async"

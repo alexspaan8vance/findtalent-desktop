@@ -122,6 +122,8 @@ interface Props {
     label: string | null;
     kind: 'relocation' | 'region' | 'home';
   } | null;
+  /** Open-market radius (km) the current run used (ALS-228); null = unknown. */
+  runRadiusKm?: number | null;
   /** Per-source result counts for the honest "open market: 0 · own pool: 6" line. */
   sourceCounts?: Array<{ slug: string; n: number; isOwnPool: boolean; bounded: boolean }>;
   /** The candidate's home city label, for the "reset to home" affordance. */
@@ -303,6 +305,7 @@ export function MatchClient({
   defaultTravelMode = null,
   defaultTravelMax,
   matchCentre = null,
+  runRadiusKm = null,
   sourceCounts = [],
   homeCity = null,
   preferences = null,
@@ -453,6 +456,19 @@ export function MatchClient({
         lng: city.lng,
         label: city.label,
       });
+      if (res.ok) router.refresh();
+    });
+  }
+
+  // ALS-228: the open-market radius is adjustable per run (default 100 km).
+  const [radiusKm, setRadiusKm] = useState<number>(runRadiusKm ?? 100);
+  function rematchWithRadius() {
+    startRematch(async () => {
+      const keepCentre =
+        matchCentre && matchCentre.kind !== 'home'
+          ? { lat: matchCentre.lat, lng: matchCentre.lng, label: matchCentre.label ?? undefined }
+          : undefined;
+      const res = await rematchAction(candidateId, undefined, keepCentre, radiusKm);
       if (res.ok) router.refresh();
     });
   }
@@ -961,6 +977,36 @@ export function MatchClient({
                 )}
                 {rematchPending && (
                   <p className="mt-1 text-xs text-[var(--ft-muted)]">{t('rematchingNear')}</p>
+                )}
+                <div className="mt-2 flex items-center gap-2" data-testid="radius-control">
+                  <label className="text-[11px] text-[var(--ft-muted)]" htmlFor="ft-radius">
+                    {t('radiusSelectLabel')}
+                  </label>
+                  <select
+                    id="ft-radius"
+                    value={radiusKm}
+                    onChange={(e) => setRadiusKm(Number(e.target.value))}
+                    className="rounded-md border border-[var(--ft-border)] bg-[var(--ft-surface)] px-2 py-1 text-xs"
+                  >
+                    {[10, 30, 60, 100].map((km) => (
+                      <option key={km} value={km}>
+                        {km} km
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={rematchPending || radiusKm === runRadiusKm}
+                    onClick={rematchWithRadius}
+                    className="rounded-md border border-[var(--ft-border)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--ft-surface-2)] disabled:opacity-50"
+                  >
+                    {t('radiusRematch')}
+                  </button>
+                </div>
+                {runRadiusKm != null && (
+                  <p className="mt-1 text-[11px] text-[var(--ft-muted)]">
+                    {t('radiusUsedNote', { km: runRadiusKm })}
+                  </p>
                 )}
                 {/* Quick suggestions: up to 3 result cities (client-side narrow —
                     distinct from the geocode re-match above). */}

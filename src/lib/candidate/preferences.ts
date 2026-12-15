@@ -184,6 +184,27 @@ export function effectiveTravelKm(
   return clampTravelKm(travelDefaultForTier(eduTier));
 }
 
+/**
+ * The HARD radius for open-market feeds (ALS-228). Precedence:
+ *   1. the radius chosen in the match view (recruiter, per run)
+ *   2. explicit `maxTravelKm` / legacy `radiusKm` preference
+ *   3. MAX_TRAVEL_KM (100)
+ * The education heuristic is deliberately NOT used here any more — it capped
+ * e.g. secondary-educated candidates at 30 km, so a 60-minute commute could
+ * never match. It only seeds the suggestion in the UI (effectiveTravelKm).
+ */
+export function openMarketRadiusKm(
+  prefs: Partial<CandidatePreferences> | null | undefined,
+  chosenKm?: number | null,
+): number {
+  if (typeof chosenKm === 'number' && chosenKm > 0) return clampTravelKm(chosenKm);
+  const explicit = prefs?.maxTravelKm;
+  if (typeof explicit === 'number' && explicit > 0) return clampTravelKm(explicit);
+  const legacy = prefs?.radiusKm;
+  if (typeof legacy === 'number' && legacy > 0) return clampTravelKm(legacy);
+  return MAX_TRAVEL_KM;
+}
+
 // ---------------------------------------------------------------------------
 // Zod schema (server-side validation) + normalization
 // ---------------------------------------------------------------------------

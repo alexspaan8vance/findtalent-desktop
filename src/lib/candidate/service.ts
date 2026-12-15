@@ -34,6 +34,7 @@ import type {
   EightvanceEmployment,
 } from "@/lib/candidate/cv-parser-8vance";
 import { VanceError, VanceAuthError, CompanyIdGateError } from "@/lib/eightvance/errors";
+import { runWithRadiusSteps } from "@/lib/candidate/radius-steps";
 import { reportError } from "@/lib/observability/report";
 import { notify } from "@/lib/notifications/deliver";
 import { buildMatchDataForTalent, parseJobSkills } from "@/lib/match/hydrate";
@@ -45,6 +46,7 @@ import {
 } from "./normalize-job";
 import {
   effectiveTravelKm,
+  openMarketRadiusKm,
   highestEduTier,
   type CandidatePreferences,
   type WorkRegion,
@@ -167,6 +169,11 @@ export interface RunMatchOptions {
    * surface — not just the home region.
    */
   locationOverride?: { lat: number; lng: number; label?: string };
+  /**
+   * Open-market radius (km) chosen in the match view (ALS-228). Wins over the
+   * candidate's travel preference; default is MAX_TRAVEL_KM. Clamped.
+   */
+  radiusKm?: number;
 }
 
 /** Why a source was not matched synchronously. */
@@ -966,10 +973,11 @@ export async function createMatchRun(
       candidateId,
       sourcesJson: opts.sources ?? [],
       filtersJson:
-        opts.threshold !== undefined || opts.locationOverride
+        opts.threshold !== undefined || opts.locationOverride || opts.radiusKm !== undefined
           ? ({
               ...(opts.threshold !== undefined ? { threshold: opts.threshold } : {}),
               ...(opts.locationOverride ? { locationOverride: opts.locationOverride } : {}),
+              ...(opts.radiusKm !== undefined ? { radiusKm: opts.radiusKm } : {}),
             } as Prisma.InputJsonValue)
           : undefined,
       status: "MATCHING",
@@ -1086,7 +1094,11 @@ async function buildMatchPlan(
     cv?: { education?: Array<{ degree?: string | null }> };
   };
   const cEduTier = highestEduTier(cProfile.education ?? cProfile.cv?.education);
-  const OPEN_MARKET_RADIUS_KM = effectiveTravelKm(cPrefs, cEduTier);
+  // ALS-228: the education heuristic is NOT a hard bound any more (it capped
+  // secondary-educated candidates at 30 km). Match-view radius > explicit
+  // preference > MAX_TRAVEL_KM. cEduTier only seeds the UI suggestion.
+  void cEduTier;
+  const OPEN_MARKET_RADIUS_KM = openMarketRadiusKm(cPrefs, opts.radiusKm);
   // A geocoded desired WORK REGION overrides the home location as the match
   // centre — the candidate wants to work THERE, which may differ from where
   // they live. First region with coords wins; else we fall back to home.
@@ -1191,6 +1203,7 @@ async function runPerSourceMatch(
   matchSlugs: (string | [])[],
   matchFilters: MatchFilters | undefined,
   skipped: SkippedSource[],
+  radiusUsed: Record<string, number> = {},
 ): Promise<ReturnType<typeof normalizeJobMatch>[][]> {
   const limit = pLimit(3);
   return Promise.all(
@@ -1203,9 +1216,16 @@ async function runPerSourceMatch(
         const useFilters =
           typeof slug === "string" && isExternalFeedSource(slug) ? matchFilters : undefined;
         try {
-          const part = await client.matchJobs.runToCompletion(talentId, srcArg, {
-            filters: useFilters,
-          });
+          const part = await runWithRadiusSteps(
+            (filters) => client.matchJobs.runToCompletion(talentId, srcArg, { filters }),
+            useFilters,
+            (radius) => {
+              if (typeof slug === "string") radiusUsed[slug] = radius;
+              console.warn(
+                `[candidate-match] talent ${talentId}: source "${String(slug)}" 413 — retrying at ${radius} km`,
+              );
+            },
+          );
           // The slug this batch was matched under — the FEED the job came from.
           const slugName = typeof slug === "string" ? slug : null;
           const rows: ReturnType<typeof normalizeJobMatch>[] = [];
@@ -1501,6 +1521,8 @@ async function persistRunResults(args: {
   hasLocationFilter: boolean;
   sources: string[];
   matchCentre: MatchCentre | null;
+  radiusKm?: number | null;
+  radiusUsed?: Record<string, number>;
 }): Promise<void> {
   const { run, c, rows, attempted, skipped, hasLocationFilter, sources, matchCentre } = args;
 
@@ -1568,6 +1590,10 @@ async function persistRunResults(args: {
         counts,
         warnings,
         centre: matchCentre,
+        // ALS-228: the open-market radius this run used, plus any feed that had
+        // to step down after a 413 (slug → km actually used).
+        radiusKm: args.radiusKm ?? null,
+        radiusUsed: args.radiusUsed ?? {},
       } as unknown as Prisma.InputJsonValue,
     },
   });
@@ -1625,13 +1651,18 @@ export async function executeMatchRun(runId: string): Promise<RunMatchSummary> {
       ? ((rawSources as { sources: string[] }).sources)
       : [];
   const filters = run.filtersJson as
-    | { threshold?: number; locationOverride?: { lat: number; lng: number; label?: string } }
+    | {
+        threshold?: number;
+        locationOverride?: { lat: number; lng: number; label?: string };
+        radiusKm?: number;
+      }
     | null;
   const threshold = filters?.threshold;
   const opts: RunMatchOptions = {
     sources,
     threshold,
     locationOverride: filters?.locationOverride,
+    radiusKm: filters?.radiusKm,
   };
 
   try {
@@ -1663,7 +1694,15 @@ export async function executeMatchRun(runId: string): Promise<RunMatchSummary> {
     );
 
     // 3. Match every source concurrently (bounded).
-    const perSource = await runPerSourceMatch(client, talentId, matchSlugs, matchFilters, skipped);
+    const radiusUsed: Record<string, number> = {};
+    const perSource = await runPerSourceMatch(
+      client,
+      talentId,
+      matchSlugs,
+      matchFilters,
+      skipped,
+      radiusUsed,
+    );
 
     // 4. Merge/dedupe: highest score per jobId.
     const normalized = dedupeMatches(perSource);
@@ -1704,6 +1743,8 @@ export async function executeMatchRun(runId: string): Promise<RunMatchSummary> {
       hasLocationFilter,
       sources,
       matchCentre,
+      radiusKm: matchFilters?.location?.radius ?? null,
+      radiusUsed,
     });
 
     return { runId: run.id, total: rows.length, agencyCount, skipped };

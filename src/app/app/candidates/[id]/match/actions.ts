@@ -974,6 +974,8 @@ export async function rematchAction(
   // from the match view — e.g. the candidate would relocate to Eindhoven). When
   // set, the open-market feeds are bounded around this point instead of home.
   locationOverride?: { lat: number; lng: number; label?: string },
+  // Optional open-market radius (km) chosen in the match view (ALS-228).
+  radiusKm?: number,
 ): Promise<RematchResult> {
   const session = await requireUser();
 
@@ -1018,6 +1020,9 @@ export async function rematchAction(
     const runId = await createMatchRun(candidateId, {
       ...(safeSources.length > 0 ? { sources: safeSources } : {}),
       ...(safeLocation ? { locationOverride: safeLocation } : {}),
+      ...(typeof radiusKm === 'number' && Number.isFinite(radiusKm) && radiusKm > 0
+        ? { radiusKm: Math.round(radiusKm) }
+        : {}),
     });
     after(() => {
       void executeMatchRun(runId).catch((err) => {

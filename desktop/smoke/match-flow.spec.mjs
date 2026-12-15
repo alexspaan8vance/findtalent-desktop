@@ -123,7 +123,8 @@ test('@phase1 admin adds mock pool, creates project, match yields candidates', a
   await page.locator('input[name="eightvanceBaseUrl"]').fill(MOCK_URL);
   await page.getByRole('button', { name: /test \/ detect credentials/i }).click();
   await expect(page.getByText(/credentials valid/i)).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(/detected company id \d+/i)).toBeVisible();
+  await expect(page.getByText(/found 1 company/i)).toBeVisible();
+  await expect(page.locator('input[name="eightvanceCompanyIdInput"]')).toHaveValue(/^\d+$/);
   const create = page.getByRole('button', { name: /create company/i });
   await expect(create).toBeEnabled();
   await create.click();

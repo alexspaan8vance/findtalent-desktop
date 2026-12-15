@@ -81,6 +81,25 @@ export interface VanceClientOptions {
 }
 
 /** Top-level client. */
+/** Max companies / talents sampled during credential detection. */
+const DETECT_MAX_COMPANIES = 50;
+const DETECT_TALENT_SAMPLE = 50;
+
+export interface DetectedCompany {
+  id: number;
+  name: string | null;
+  sources: string[];
+}
+
+export interface DetectedContext {
+  /** Set only when exactly ONE company is visible to the creds; else null. */
+  companyId: number | null;
+  /** Every company the creds can see (ecosystem: parent + children). */
+  companies: DetectedCompany[];
+  /** Sources of `companyId` (empty when ambiguous). */
+  sources: string[];
+}
+
 export class VanceClient {
   readonly baseUrl: string;
   readonly clientId: string;
@@ -186,53 +205,62 @@ export class VanceClient {
    * MUST be called on a detection client (`VanceClient.forDetection`) — on a
    * gated client a foreign company_id in the response would throw the gate.
    */
-  async detectContext(): Promise<{ companyId: number | null; sources: string[] }> {
-    // (Optional) try a /company/ endpoint first; tolerate any shape/failure.
-    let companyId: number | null = null;
+  async detectContext(): Promise<DetectedContext> {
+    // 1. Every company these creds can see. Ecosystem creds (a parent with
+    //    child companies) see SEVERAL — the first row is often a child, so we
+    //    never silently take row 0 (ALS-227: a parent pool got a child company instead of
+    //    its own, and that child's source as "own source").
+    const byId = new Map<number, { id: number; name: string | null }>();
+    const addCompany = (rawId: unknown, rawName: unknown) => {
+      const id = Number(rawId);
+      if (!Number.isFinite(id) || id <= 0) return;
+      const name = typeof rawName === "string" && rawName.trim() ? rawName.trim() : null;
+      const prev = byId.get(id);
+      if (!prev) byId.set(id, { id, name });
+      else if (!prev.name && name) prev.name = name;
+    };
     try {
       const payload = await this.request<unknown>("/company/", {
-        query: { page_size: 1 },
+        query: { page_size: DETECT_MAX_COMPANIES },
         endpointKey: "/company/",
       });
-      const { rows } = unwrapPaginated<{ id?: number | string; company_id?: number | string }>(payload);
-      const first = isRecord(payload) && !Array.isArray(payload) && !("results" in payload)
-        ? (payload as { id?: number | string })
-        : rows[0];
-      const raw = first?.id ?? (first as { company_id?: number | string } | undefined)?.company_id;
-      const n = Number(raw);
-      if (Number.isFinite(n) && n > 0) companyId = n;
+      const single = isRecord(payload) && !Array.isArray(payload) && !("results" in payload);
+      const rows = single
+        ? [payload as Record<string, unknown>]
+        : (unwrapPaginated<Record<string, unknown>>(payload).rows as Record<string, unknown>[]);
+      for (const r of rows) {
+        if (!isRecord(r)) continue;
+        addCompany(r.id ?? r.company_id, r.name ?? r.company_name ?? r.title);
+      }
     } catch {
       // No /company/ endpoint (or not permitted) — fall back to talent-derived.
     }
 
-    // Derive from the first talent row (reliable: every talent carries
-    // company_id). Also grab the talent id for source detection.
+    // 2. Talent-derived company ids (every talent carries company_id): fills in
+    //    when /company/ is unavailable, and keeps a talent id for the source
+    //    fallback below.
     let firstTalentId: number | null = null;
     {
       const payload = await this.request<unknown>("/talent/", {
-        query: { page_size: 1, page: 1 },
+        query: { page_size: DETECT_TALENT_SAMPLE, page: 1 },
         endpointKey: "/talent/",
       });
       const { rows } = unwrapPaginated<TalentProfile>(payload);
-      const first = rows[0] as Record<string, unknown> | undefined;
-      if (first) {
-        if (companyId === null) {
-          const n = Number(first.company_id);
-          if (Number.isFinite(n) && n > 0) companyId = n;
+      for (const row of rows as unknown as Record<string, unknown>[]) {
+        addCompany(row.company_id, row.company_name);
+        if (firstTalentId === null) {
+          const tid = Number(row.id ?? row.talent_id);
+          if (Number.isFinite(tid) && tid > 0) firstTalentId = tid;
         }
-        const tid = Number(first.id ?? first.talent_id);
-        if (Number.isFinite(tid) && tid > 0) firstTalentId = tid;
       }
     }
 
-    // Source slugs — canonical endpoint is `GET /company/{id}/sources/` (the
-    // company's own source catalog). Needs the company id, hence resolved above.
-    // Fall back to the first talent's /sources/ only if the company endpoint is
-    // empty/unavailable, so detection still yields slugs on older deploys.
-    let sources: string[] = [];
-    if (companyId !== null) {
+    // 3. Sources per company — canonical `GET /company/{id}/sources/`.
+    const companies: DetectedCompany[] = [];
+    for (const c of [...byId.values()].slice(0, DETECT_MAX_COMPANIES)) {
+      let sources: string[] = [];
       try {
-        const payload = await this.request<unknown>(`/company/${companyId}/sources/`, {
+        const payload = await this.request<unknown>(`/company/${c.id}/sources/`, {
           endpointKey: "/company/{id}/sources/",
         });
         const rows = Array.isArray(payload)
@@ -245,18 +273,36 @@ export class VanceClient {
           else if (isRecord(r) && typeof r.name === "string") sources.push(r.name);
         }
       } catch {
-        // company sources unavailable — fall through to talent-derived below
+        // sources unavailable for this company
       }
+      sources = [...new Set(sources.map((x) => x.trim()).filter(Boolean))];
+      companies.push({ ...c, sources });
     }
-    if (sources.length === 0 && firstTalentId !== null) {
+
+    // Unambiguous only when exactly one company is visible.
+    const companyId = companies.length === 1 ? companies[0].id : null;
+    let sources = companyId !== null ? companies[0].sources : [];
+    if (companyId !== null && sources.length === 0 && firstTalentId !== null) {
       try {
         sources = await this.talent.getSources(firstTalentId);
+        companies[0].sources = sources;
       } catch {
         // best-effort — detection still succeeds without sources
       }
     }
+    return { companyId, companies, sources };
+  }
 
-    return { companyId, sources };
+  /**
+   * Suggest an own source ONLY when it is unambiguous: exactly one non-feed
+   * slug for the chosen company. Otherwise null — the admin must pick (ALS-227:
+   * never silently take the first).
+   */
+  static suggestOwnSource(sources: string[]): string | null {
+    const own = (sources ?? [])
+      .filter((s) => typeof s === "string" && s.trim().length > 0)
+      .filter((s) => !VanceClient.FEED_SOURCE_RE.test(s));
+    return own.length === 1 ? own[0] : null;
   }
 
   /** External-feed source slug pattern (own-pool vs open-market split). */

@@ -140,6 +140,8 @@ function serverEnv(cfg, port) {
     APP_VERSION: app.getVersion(),
     FEEDBACK_WEBHOOK_URL: cfg.FEEDBACK_WEBHOOK_URL || '',
     FEEDBACK_CENTRAL_URL: feedbackCentralUrl(cfg),
+    // Tells shared code it runs inside the desktop app (feedback wording).
+    FINDTALENT_DESKTOP: '1',
     // Candidate onboarding is opt-in upstream since findtalent be032a9 (off =
     // the Candidates menu disappears). The desktop app has always shipped it.
     CANDIDATE_INTAKE: 'true',

@@ -16,7 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   testDir: here,
-  testMatch: /match-flow\.spec\.mjs$/,
+  testMatch: /(match|bob)-flow\.spec\.mjs$/,
   outputDir: process.env.FT_SMOKE_OUT || path.join(here, 'test-results'),
   timeout: 240_000,
   expect: { timeout: 20_000 },

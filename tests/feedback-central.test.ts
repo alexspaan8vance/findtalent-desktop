@@ -179,6 +179,17 @@ describe('POST /api/feedback (desktop install)', () => {
     expect(row?.deliveryError).toBeNull();
   });
 
+  it('desktop without a central URL: stored locally, neither received nor queued', async () => {
+    process.env.FINDTALENT_DESKTOP = '1';
+    try {
+      await mkUser();
+      const res = await feedbackPost(feedbackReq(`desk-local ${rand()}`));
+      expect(await res.json()).toMatchObject({ ok: true, received: false, queued: false, mode: 'local' });
+    } finally {
+      delete process.env.FINDTALENT_DESKTOP;
+    }
+  });
+
   it('web deploy without forwarding: stored = received (no queue)', async () => {
     await mkUser();
     const fetchMock = vi.spyOn(globalThis, 'fetch');

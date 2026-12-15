@@ -81,6 +81,10 @@ export async function POST(req: Request) {
 
   // received = it reached a place we read: this server (web deploy), or the
   // central instance (desktop). queued = desktop could not reach it yet.
-  const received = mode === 'central' ? delivered : true;
-  return NextResponse.json({ ok: true, id: row.id, delivered, received, queued: !received, mode });
+  // A desktop install WITHOUT a central URL keeps feedback on this computer:
+  // that is neither received nor queued — say so instead of "Ontvangen".
+  const isDesktop = process.env.FINDTALENT_DESKTOP === '1';
+  const received = mode === 'central' ? delivered : !isDesktop;
+  const queued = mode === 'central' && !delivered;
+  return NextResponse.json({ ok: true, id: row.id, delivered, received, queued, mode });
 }

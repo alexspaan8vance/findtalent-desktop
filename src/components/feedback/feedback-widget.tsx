@@ -51,7 +51,7 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [category, setCategory] = useState<Category>('bug');
   const [message, setMessage] = useState('');
-  const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'queued' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'queued' | 'local' | 'error'>('idle');
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const highlightRef = useRef<HTMLElement | null>(null);
 
@@ -133,9 +133,9 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
       if (!res.ok) throw new Error(String(res.status));
       // received = it reached us (web server, or the central instance from the
       // desktop app); otherwise it is stored here and retried automatically.
-      const data = (await res.json().catch(() => ({}))) as { received?: boolean };
+      const data = (await res.json().catch(() => ({}))) as { received?: boolean; queued?: boolean };
       const received = data.received !== false;
-      setStatus(received ? 'done' : 'queued');
+      setStatus(received ? 'done' : data.queued ? 'queued' : 'local');
       setErrorCode(null);
       setMessage('');
       setPicked(null);
@@ -258,6 +258,12 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
             <p role="status" className="mt-2 text-center text-xs text-amber-700">
               Opgeslagen, maar nog niet verstuurd (geen verbinding?). We versturen het
               automatisch zodra dat lukt.
+            </p>
+          )}
+          {status === 'local' && (
+            <p role="status" className="mt-2 text-center text-xs text-amber-700">
+              Opgeslagen op deze computer, maar niet doorgestuurd (geen server ingesteld). Je
+              beheerder ziet het onder Admin → Feedback.
             </p>
           )}
           {status === 'error' && (

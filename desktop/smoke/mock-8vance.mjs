@@ -32,11 +32,37 @@ const CLIENT_SECRET = process.env.MOCK_CLIENT_SECRET || 'mock-secret';
 // One synthetic company. The app's CompanyIdGate (client.ts gateResponseShape)
 // rejects any response whose `company`/`company_id` differs from the tenant's
 // detected company id, so every row below uses this single id.
-const COMPANY_ID = 990001;
+// MOCK_SCENARIO=bob: realistic ecosystem repro (ALS-227 dry-run). The creds see
+// a PARENT company plus children; /company/ lists a child FIRST and the first
+// talent belongs to a child (as seen live); the parent has 7 sources; talents
+// live in Oost-Groningen; one talent carries an absurd score (1e149).
+const SCENARIO = process.env.MOCK_SCENARIO || 'default';
+const BOB = SCENARIO === 'bob';
+const CHILD_ID = 32576;
+const COMPANY_ID = BOB ? 32675 : 990001;
 // Own source slug (first non-feed slug → VanceClient.pickOwnSource / source-resolver).
-const OWN_SOURCE = 'mock_talent_pool';
+const OWN_SOURCE = BOB ? 'parent_ecosysteem' : 'mock_talent_pool';
 // A feed-looking slug, so the own-vs-feed split in pickOwnSource is exercised.
-const FEED_SOURCE = 'public_vacancies_mock';
+const FEED_SOURCE = BOB ? 'OnlineVacaturesNL' : 'public_vacancies_mock';
+const EXTRA_SOURCES = BOB ? ['parent_drenthe', 'child_one_pool', 'child_two_pool', 'c_level', 'default'] : [];
+const COMPANIES = BOB
+  ? [
+      { id: CHILD_ID, name: 'Child One BV', sources: ['c level executives'] },
+      { id: COMPANY_ID, name: 'Parent Ecosystem BV', sources: [OWN_SOURCE, FEED_SOURCE, ...EXTRA_SOURCES] },
+      { id: 32700, name: 'Child Two BV', sources: ['child_two'] },
+    ]
+  : null;
+// Oost-Groningen: 60-120 km from a Zwolle / Assen / Groningen vacancy.
+const OOST_GRONINGEN = [
+  ['Winschoten', '53.1440', '7.0350'],
+  ['Stadskanaal', '52.9890', '6.9500'],
+  ['Ter Apel', '52.8760', '7.0700'],
+  ['Veendam', '53.1060', '6.8770'],
+  ['Oude Pekela', '53.1040', '7.0090'],
+  ['Musselkanaal', '52.9330', '7.0130'],
+  ['Delfzijl', '53.3300', '6.9180'],
+  ['Appingedam', '53.3210', '6.8580'],
+];
 
 // ---------------------------------------------------------------------------
 // Synthetic reference data
@@ -128,7 +154,10 @@ const TALENTS = Array.from({ length: 8 }, (_, i) => {
     last_name: `Talent ${id}`,
     email: `talent${id}@example.invalid`,
     phone: '+31000000000',
-    score: 92 - i * 4, // 0..100 scale (hydrate tests use 90-i)
+    // 0..100 scale (hydrate tests use 90-i); bob: one absurd upstream score.
+    score: BOB && i === 2 ? 1e149 : 92 - i * 4,
+    companyId: BOB && i === 0 ? CHILD_ID : COMPANY_ID,
+    place: BOB ? OOST_GRONINGEN[i % OOST_GRONINGEN.length] : ['Utrecht', '52.0907', '5.1214'],
     skillIds: [...new Set(skillIds)],
   };
 });
@@ -227,11 +256,19 @@ route('POST', /^\/auth\/token\/client\/$/, '/auth/token/client/', async ({ body 
 // client.ts detectContext tries GET /company/?page_size=1 first and tolerates
 // any failure ("No /company/ endpoint (or not permitted)"). We answer 404 on
 // purpose so the canonical talent-derived company id path is exercised.
-route('GET', /^\/company\/$/, '/company/', async () => [404, { detail: 'Not found.' }]);
+route('GET', /^\/company\/$/, '/company/', async ({ url }) =>
+  COMPANIES
+    ? [200, paginate(COMPANIES.map(({ id, name }) => ({ id, name })), url)]
+    : [404, { detail: 'Not found.' }],
+);
 
 // client.ts detectContext: GET /company/{id}/sources/ → array or {results} of
 // strings or {name}; first non-feed slug becomes the pool's own source.
 route('GET', /^\/company\/(\d+)\/sources\/$/, '/company/{id}/sources/', async ({ m }) => {
+  if (COMPANIES) {
+    const c = COMPANIES.find((x) => x.id === Number(m[1]));
+    return c ? [200, c.sources.map((name) => ({ name }))] : [404, { detail: 'Not found.' }];
+  }
   if (Number(m[1]) !== COMPANY_ID) return [404, { detail: 'Not found.' }];
   return [200, [{ name: OWN_SOURCE }, { name: FEED_SOURCE }]];
 });
@@ -243,7 +280,7 @@ route('GET', /^\/company\/(\d+)\/sources\/$/, '/company/{id}/sources/', async ({
 route('GET', /^\/talent\/$/, '/talent/', async ({ url }) => {
   const rows = TALENTS.map((t) => ({
     id: t.id,
-    company_id: COMPANY_ID,
+    company_id: t.companyId,
     first_name: t.first_name,
     last_name: t.last_name,
     email: t.email,
@@ -254,7 +291,9 @@ route('GET', /^\/talent\/$/, '/talent/', async ({ url }) => {
 // talent.ts getSources: GET /talent/{id}/sources/ → rows of {name: slug}.
 // Used by detectContext fallback + source-resolver resolveOwnSourceSlug.
 route('GET', /^\/talent\/(\d+)\/sources\/$/, '/talent/{id}/sources/', async ({ m }) => {
-  if (!TALENT_BY_ID.has(Number(m[1]))) return [404, { detail: 'Not found.' }];
+  const tt = TALENT_BY_ID.get(Number(m[1]));
+  if (!tt) return [404, { detail: 'Not found.' }];
+  if (BOB && tt.companyId === CHILD_ID) return [200, [{ name: 'c level executives' }]];
   return [200, [{ name: OWN_SOURCE }, { name: FEED_SOURCE }]];
 });
 
@@ -269,7 +308,7 @@ route('GET', /^\/talent\/(\d+)\/$/, '/talent/{id}/', async ({ m }) => {
     200,
     {
       id: t.id,
-      company_id: COMPANY_ID,
+      company_id: t.companyId,
       first_name: t.first_name,
       last_name: t.last_name,
       email: t.email,
@@ -301,12 +340,12 @@ route('GET', /^\/talent\/(\d+)\/location\/$/, '/talent/{id}/location/', async ({
     200,
     {
       id: t.id,
-      city: 'Utrecht',
+      city: t.place[0],
       country: 'Nederland',
-      region: 'Utrecht',
+      region: BOB ? 'Groningen' : 'Utrecht',
       language_code: 'nl',
-      latitude: '52.0907',
-      longitude: '5.1214',
+      latitude: t.place[1],
+      longitude: t.place[2],
     },
   ];
 });
@@ -530,7 +569,8 @@ route('GET', /^\/job\/(\d+)\/$/, '/job/{id}/', async ({ m }) => {
 //  - >5 rows so matchWithRetry's "suspiciously low" retry doesn't fire.
 route('POST', /^\/match\/talent\/$/, '/match/talent/', async ({ url, body }) => {
   const sources = body && Array.isArray(body.sources) ? body.sources : null;
-  if (!sources || !sources.includes(OWN_SOURCE) || sources.some((s) => s !== OWN_SOURCE && s !== FEED_SOURCE)) {
+  const allowed = new Set([OWN_SOURCE, FEED_SOURCE, ...EXTRA_SOURCES]);
+  if (!sources || !sources.includes(OWN_SOURCE) || sources.some((s) => !allowed.has(s))) {
     return [401, { detail: 'Found invalid sources or not enough privileges' }];
   }
   const job = jobs.get(Number(url.searchParams.get('job_id')));
@@ -546,7 +586,7 @@ route('POST', /^\/match\/talent\/$/, '/match/talent/', async ({ url, body }) => 
       first_name: t.first_name,
       last_name: t.last_name,
       score: t.score,
-      location_label: 'Utrecht, Nederland',
+      location_label: `${t.place[0]}, Nederland`,
       top_skills: t.skillIds.slice(0, 3).map((sid) => SKILL_BY_ID.get(sid)?.name),
     }));
   // NB: never emit a `next` link — matchAllPages pages with `page=N` itself.
@@ -574,6 +614,7 @@ route('GET', /^\/feedback\/$/, '/feedback/', async ({ url }) => {
 // Server
 // ---------------------------------------------------------------------------
 let faults = [];
+const centralFeedback = [];
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const qs = url.search || '';
@@ -591,6 +632,24 @@ const server = http.createServer(async (req, res) => {
       console.log(`[mock-8vance] faults set: ${JSON.stringify(faults)}`);
     }
     send(res, 200, faults);
+    return;
+  }
+  // Stand-in for the CENTRAL findtalent web instance (ALS-226): a desktop with
+  // FEEDBACK_CENTRAL_URL=<mock origin> forwards feedback here. Not 8vance.
+  if (url.pathname === '/api/feedback/ingest' && req.method === 'POST') {
+    const parsed = await readBody(req);
+    if (req.headers['x-findtalent-source'] !== 'desktop' || !parsed || typeof parsed.message !== 'string') {
+      log(400, ' (central ingest: bad request)');
+      send(res, 400, { ok: false });
+      return;
+    }
+    centralFeedback.push({ externalId: parsed.id ?? null, message: parsed.message, pageUrl: parsed.pageUrl ?? null });
+    log(200, ` (central ingest #${centralFeedback.length})`);
+    send(res, 200, { ok: true, id: `central-${centralFeedback.length}` });
+    return;
+  }
+  if (url.pathname === '/__mock/feedback') {
+    send(res, 200, centralFeedback);
     return;
   }
   if (url.pathname === '/__mock/health') {

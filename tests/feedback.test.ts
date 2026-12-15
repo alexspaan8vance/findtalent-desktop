@@ -24,7 +24,7 @@ describe('forwardFeedback', () => {
   it('no-ops when no webhook is configured', async () => {
     const res = await forwardFeedback(payload);
     expect(res.delivered).toBe(false);
-    expect(res.error).toMatch(/no FEEDBACK_WEBHOOK_URL/);
+    expect(res.error).toMatch(/no FEEDBACK_CENTRAL_URL or FEEDBACK_WEBHOOK_URL/);
   });
 
   it('POSTs to the webhook and reports delivered on 2xx', async () => {

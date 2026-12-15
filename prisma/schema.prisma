@@ -754,8 +754,14 @@ model Feedback {
   screenshot    String? // optional data-URL screenshot (may be large; nullable)
   delivered     Boolean  @default(false)
   deliveryError String?
+  // Set on rows received from a desktop install via POST /api/feedback/ingest:
+  // source = "desktop", externalId = the row id on that install (makes retries
+  // idempotent). Null for feedback given directly in this deploy.
+  source        String?
+  externalId    String?
   createdAt     DateTime @default(now())
 
+  @@unique([source, externalId])
   @@index([createdAt])
   @@index([userId])
 }

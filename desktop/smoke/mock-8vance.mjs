@@ -573,6 +573,7 @@ route('GET', /^\/feedback\/$/, '/feedback/', async ({ url }) => {
 // ---------------------------------------------------------------------------
 // Server
 // ---------------------------------------------------------------------------
+let faults = [];
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const qs = url.search || '';
@@ -581,6 +582,15 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/__mock/stats') {
     send(res, 200, stats);
+    return;
+  }
+  if (url.pathname === '/__mock/faults') {
+    if (req.method === 'POST') {
+      const parsed = await readBody(req);
+      faults = Array.isArray(parsed) ? parsed : [];
+      console.log(`[mock-8vance] faults set: ${JSON.stringify(faults)}`);
+    }
+    send(res, 200, faults);
     return;
   }
   if (url.pathname === '/__mock/health') {
@@ -595,6 +605,20 @@ const server = http.createServer(async (req, res) => {
   }
   const rel = url.pathname.slice(BASE.length);
   const body = req.method === 'GET' ? null : await readBody(req);
+
+  // Fault injection for local repros (never in the smoke workflow):
+  // POST /__mock/faults [{method, re, status|"hang"}] is handled above; here we
+  // apply the first fault whose method + path regex match.
+  const fault = faults.find((f) => (!f.method || f.method === req.method) && new RegExp(f.re).test(rel));
+  if (fault) {
+    if (fault.status === 'hang') {
+      log('HANG (fault)');
+      return; // never answer: the client times out
+    }
+    log(`${fault.status} (fault)`);
+    send(res, fault.status, { detail: fault.detail || 'Injected fault.' });
+    return;
+  }
 
   const hit = routes.find((r) => r.method === req.method && r.re.test(rel));
   if (!hit) {

@@ -13,6 +13,7 @@ import { requireAdmin } from '@/lib/auth-helpers';
 // detectVanceCredentialsAction + the DetectResult type straight from
 // '../new/actions' instead.
 import { detectVanceCredentialsAction } from '../new/actions';
+import { OWN_SOURCE_RE } from '@/lib/eightvance/own-source';
 
 const schema = z.object({
   id: z.string().min(1),
@@ -38,10 +39,7 @@ const credsSchema = z.object({
   // Optional re-detected values (only sent after a successful "Test" on the
   // edit form). Blank/absent = leave the stored value untouched.
   eightvanceCompanyId: z.coerce.number().int().positive().optional(),
-  ownSourceSlug: z
-    .string()
-    .regex(/^[a-z0-9_]+$/)
-    .optional(),
+  ownSourceSlug: z.string().trim().regex(OWN_SOURCE_RE).optional(),
 });
 
 export type UpdateCredsResult = { ok: true } | { ok: false; error: string };

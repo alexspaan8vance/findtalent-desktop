@@ -334,6 +334,7 @@ export default async function CandidateMatchPage({
     | {
         skipped?: Array<{ slug: string; reason: string }>;
         counts?: Array<{ slug: string; n: number; isOwnPool: boolean; bounded: boolean }>;
+        radiusKm?: number | null;
         centre?: {
           lat: number;
           lng: number;
@@ -713,6 +714,7 @@ export default async function CandidateMatchPage({
         originLat={matchOrigin.lat}
         originLng={matchOrigin.lng}
         matchCentre={matchCentre}
+        runRadiusKm={typeof runSources?.radiusKm === 'number' ? runSources.radiusKm : null}
         sourceCounts={sourceCounts}
         homeCity={matchOrigin.city}
         preferences={

@@ -51,6 +51,39 @@ function depClosure(projectRoot, roots) {
 }
 
 /** Every symlink in the payload must be relative and stay inside it. */
+// On Windows, Next's standalone output links hashed externals
+// (.next/standalone/.next/node_modules/<pkg>-<hash>) with ABSOLUTE junctions to
+// the build machine's project (D:\a\...\node_modules\<pkg>). On a user's PC
+// those point nowhere, so the server can't load e.g. @prisma/client. On
+// macOS/Linux Next writes relative links into standalone/node_modules, which we
+// keep. Replace every link that escapes the payload but points into the project
+// with a real copy, preferring the standalone's own copy of the same path.
+function materializeEscapingLinks(root, projectRoot, standaloneInPayload) {
+  const fixed = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) {
+        const target = fs.readlinkSync(p).replace(/^\\\\\?\\/, '');
+        const resolved = path.resolve(path.dirname(p), target);
+        if (resolved.startsWith(root + path.sep)) continue;
+        if (!resolved.startsWith(projectRoot + path.sep)) continue;
+        const rel = path.relative(projectRoot, resolved);
+        const inPayload = path.join(standaloneInPayload, rel);
+        const src = fs.existsSync(inPayload) ? inPayload : resolved;
+        if (!fs.existsSync(src)) continue; // left for assertSymlinksInside to report
+        fs.unlinkSync(p); // a symlink/junction itself, never its target
+        fs.cpSync(src, p, { recursive: true, dereference: true });
+        fixed.push(`${path.relative(root, p)} <- ${path.relative(src === inPayload ? root : projectRoot, src)}`);
+      } else if (ent.isDirectory()) {
+        walk(p);
+      }
+    }
+  };
+  walk(root);
+  if (fixed.length) console.log(`[after-pack] materialized ${fixed.length} escaping link(s):\n  ${fixed.join('\n  ')}`);
+}
+
 function assertSymlinksInside(root) {
   const bad = [];
   const walk = (dir) => {
@@ -120,6 +153,7 @@ exports.default = async function afterPack(context) {
     path.join(appRoot, 'node_modules/prisma/build/index.js'),
     path.join(appRoot, 'node_modules/@prisma/engines'),
   ];
+  materializeEscapingLinks(appRoot, projectRoot, path.join(appRoot, '.next', 'standalone'));
   assertSymlinksInside(appRoot);
   const missing = mustExist.filter((p) => !fs.existsSync(p));
   if (missing.length) {
@@ -135,3 +169,4 @@ exports.default = async function afterPack(context) {
   }
   console.log(`[after-pack] app payload assembled OK in ${appRoot}`);
 };
+exports._materializeEscapingLinks = materializeEscapingLinks; // test hook

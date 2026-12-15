@@ -18,7 +18,8 @@ const ADMIN_PASSWORD = process.env.FT_ADMIN_PASSWORD;
 const MOCK_URL = process.env.FT_MOCK_URL;
 const EXPECT_CENTRAL = process.env.FT_EXPECT_CENTRAL_FEEDBACK === '1';
 
-const PARENT_ID = '32675';
+const PARENT_ID = '32575';
+const TYPO_ID = '32675'; // the id that was set by hand before (does not exist)
 const OWN_SOURCE = 'parent_ecosysteem';
 const POOL_NAME = 'Ecosystem Pool';
 const CARD = 'a[href*="/talent/"]';
@@ -151,7 +152,7 @@ test('@bob ecosystem: detect → company → source → vacancy → match → sh
   await page.locator('input[name="eightvanceBaseUrl"]').fill(MOCK_URL);
   await page.getByRole('button', { name: /test \/ detect credentials/i }).click();
   await expect(page.getByText(/credentials valid/i)).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(/found 3 compan/i)).toBeVisible();
+  await expect(page.getByText(/found 5 compan/i)).toBeVisible();
   const companyInput = page.locator('input[name="eightvanceCompanyIdInput"]');
   findings.companyIdAfterDetect = await companyInput.inputValue();
   expect(findings.companyIdAfterDetect, 'ambiguous: no company picked for the admin').toBe('');
@@ -159,11 +160,23 @@ test('@bob ecosystem: detect → company → source → vacancy → match → sh
   await expect(create).toBeDisabled();
   await snap(page, 'detect-3-companies');
 
+  // --- 2a. A typed id the creds cannot see → explicit warning ----------------
+  await companyInput.fill(TYPO_ID);
+  const warn = page.getByTestId('company-id-warning');
+  await expect(warn).toBeVisible();
+  findings.typoWarning = await warn.innerText();
+  expect(findings.typoWarning).toMatch(/not found at 8vance|niet gevonden/i);
+  await snap(page, 'typo-company-warning');
+  // …and a listed child without sources warns too.
+  await companyInput.fill('32755');
+  await expect(warn).toContainText(/no sources|geen sources/i);
+
   // --- 2. Choose the parent company → its 7 sources appear -------------------
   const parentRow = page.locator('tr', { hasText: PARENT_ID });
   await expect(parentRow).toBeVisible();
   await parentRow.getByRole('button', { name: /^use$/i }).click();
   await expect(companyInput).toHaveValue(PARENT_ID);
+  await expect(page.getByTestId('company-id-warning')).toHaveCount(0);
   const picker = page.locator('select').filter({ has: page.locator(`option[value="${OWN_SOURCE}"]`) });
   await expect(picker).toBeVisible();
   findings.sourceOptions = await picker.locator('option').allTextContents();
@@ -241,6 +254,9 @@ test('@bob ecosystem: detect → company → source → vacancy → match → sh
   findings.failStatus = failStatus.projectStatus ?? failStatus.error;
   const failText = await page.locator('body').innerText();
   findings.failShowsReason = /fail|mislukt|error|fout|skipped|overgeslagen/i.test(failText);
+  findings.failReasonText = await page.getByTestId('failure-reason').innerText().catch(() => null);
+  // An upstream 500 must not be blamed on the recruiter's skills/location.
+  expect(findings.failReasonText ?? '').toMatch(/storing bij 8vance|server error|serverfehler/i);
   findings.failBannerText = (failText.match(/.{0,80}(mislukt|failed).{0,120}/i) || [null])[0];
   await snap(page, 'upstream-failure');
   expect(findings.failShowsReason, 'failed match shows a reason').toBeTruthy();

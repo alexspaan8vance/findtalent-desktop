@@ -16,6 +16,8 @@
  * `(projectId, tenantId, eightvanceTalentId)`.
  */
 
+import { sanitizePoolScore } from '@/lib/match/score-sanity';
+import { classifyPoolFailure } from '@/lib/match/failure-reason';
 import type { Prisma } from '@prisma/client';
 
 import { prisma } from '@/lib/db';
@@ -228,7 +230,7 @@ async function runHydrate(projectId: string): Promise<HydrateResult> {
         );
         reportError(err, { area: 'match.hydrate', phase: 'sync', tenantId: pool.tenantId });
         await prisma.projectPool
-          .update({ where: { id: pool.id }, data: { status: 'FAILED' } })
+          .update({ where: { id: pool.id }, data: { status: 'FAILED', failureReason: classifyPoolFailure(err) } })
           .catch((err) => {
             reportError(err, { area: 'match.hydrate.mark-failed', phase: 'sync', tenantId: pool.tenantId });
           });
@@ -286,7 +288,7 @@ async function runHydrate(projectId: string): Promise<HydrateResult> {
           });
           await prisma.projectPool.update({
             where: { id: pool.id },
-            data: { status: 'FAILED' },
+            data: { status: 'FAILED', failureReason: classifyPoolFailure(err) },
           });
           perPool.push({ tenantId: pool.tenantId, status: 'failed', count: cached });
           continue;
@@ -323,7 +325,7 @@ async function runHydrate(projectId: string): Promise<HydrateResult> {
       );
       reportError(err, { area: 'match.hydrate', phase: 'native', tenantId: pool.tenantId });
       await prisma.projectPool
-        .update({ where: { id: pool.id }, data: { status: 'FAILED' } })
+        .update({ where: { id: pool.id }, data: { status: 'FAILED', failureReason: classifyPoolFailure(err) } })
         .catch((err) => {
           reportError(err, { area: 'match.hydrate.mark-failed', phase: 'native', tenantId: pool.tenantId });
         });
@@ -811,6 +813,12 @@ function anonymizeRowData(
   });
   // Tag score provenance so the UI can distinguish native/sync/fallback.
   anonymized.score_source = scoreSource;
+  // Garbage upstream scores (e.g. 1e149) sort last, never as "best match".
+  const safeScore = sanitizePoolScore(
+    anonymized.score ?? (typeof row.score === 'number' ? row.score : 0),
+    `talent ${raw.id}`,
+  );
+  anonymized.score = safeScore;
 
   // Defense-in-depth (anonymize() already asserts; assert again on the tagged
   // object so the score_source mutation can't slip a leak through).
@@ -825,7 +833,7 @@ function anonymizeRowData(
     tenantId,
     eightvanceTalentId: raw.id,
     opaqueId: anonymized.opaque_id,
-    score: anonymized.score ?? (typeof row.score === 'number' ? row.score : 0),
+    score: safeScore,
     anonymizedPayloadJson: anonymized as unknown as Prisma.InputJsonValue,
     skillGapJson: skillGap as unknown as Prisma.InputJsonValue,
     fetchedAt: now,

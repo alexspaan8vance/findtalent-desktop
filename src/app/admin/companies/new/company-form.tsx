@@ -13,7 +13,7 @@
 import { useState, useTransition } from 'react';
 
 import type { DetectedCompany } from '@/lib/eightvance/client';
-import { OwnSourcePicker } from '../[id]/creds-form';
+import { CompanyIdWarning, OwnSourcePicker } from '../[id]/creds-form';
 
 import {
   createTenantAction,
@@ -254,6 +254,7 @@ export function NewCompanyForm(): React.ReactElement {
                 onChange={(e) => setManualCompanyId(e.target.value.replace(/[^0-9]/g, ''))}
                 className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
               />
+              <CompanyIdWarning companyId={manualCompanyId} companies={detected.companies} />
             </label>
 
             {hasSourceOptions ? (

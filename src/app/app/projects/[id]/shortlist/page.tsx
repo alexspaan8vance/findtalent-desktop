@@ -7,6 +7,7 @@
  * the user knows which pool the candidate came from.
  */
 
+import { isPoolFailureReason } from '@/lib/match/failure-reason';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getTranslations } from 'next-intl/server';
@@ -139,8 +140,11 @@ export default async function ShortlistPage({
   // /hydrate API and refreshes the route when matches land.
   const pools = await prisma.projectPool.findMany({
     where: { projectId: id },
-    select: { status: true, eightvanceTaskId: true },
+    select: { status: true, eightvanceTaskId: true, failureReason: true },
   });
+  // The real cause of a failed pool (first failed pool with a known code).
+  const failureReason =
+    pools.map((p) => (p.status === 'FAILED' ? p.failureReason : null)).find(isPoolFailureReason) ?? null;
   // Fetch a wider window (score-desc), collapse the same underlying talent
   // across pools to its single best-score card, then keep up to SHORTLIST_CAP.
   // The client-side filters/preferences in <ShortlistGrid> only ever see the
@@ -367,7 +371,9 @@ export default async function ShortlistPage({
       {hydrateStatus === 'failed' && (
         <div className="mt-10 rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
           <div className="text-sm font-medium text-red-700">{t('failedTitle')}</div>
-          <p className="mt-1 text-xs text-red-600">{t('failedBody')}</p>
+          <p className="mt-1 text-xs text-red-600" data-testid="failure-reason">
+            {failureReason ? t(`failedReason_${failureReason}`) : t('failedBody')}
+          </p>
         </div>
       )}
 

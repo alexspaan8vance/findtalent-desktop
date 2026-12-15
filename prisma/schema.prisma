@@ -249,6 +249,9 @@ model ProjectPool {
   // project never spins "Matching…" forever. Null on legacy rows (treated as
   // stale by the sweep).
   matchStartedAt   DateTime?
+  // Why the last match FAILED, as a short code (see lib/match/failure-reason.ts),
+  // so the shortlist names the real cause instead of a generic "failed".
+  failureReason    String?
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)

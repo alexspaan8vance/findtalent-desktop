@@ -154,9 +154,21 @@ jobs:
           start_app 2 || exit 1
           export FT_BASE_URL="http://127.0.0.1:$APPPORT"
           FT_SMOKE_OUT="$OUT/phase2" npx playwright test -c desktop/smoke/playwright.config.mjs --grep @phase2 || { stop_app; exit 1; }
-          stop_app; kill "$MOCK" 2>/dev/null
-          grep -c "UNHANDLED" "$OUT/mock-8vance.log" && { echo "mock saw unhandled routes"; exit 1; }
-          echo "SMOKE OK: start, server-in-app, first-run+login, match via mock, persistence after restart"
+          stop_app
+          # C — realistic ecosystem dry-run on the SAME packaged app: parent +
+          # 4 children, 7 sources, Oost-Groningen talents, a 1e149 score, an
+          # upstream failure, and feedback forwarded to a stand-in central
+          # instance (the bob mock). Screenshots land in smoke-out/bob.
+          MOCK_SCENARIO=bob PORT=4011 node desktop/smoke/mock-8vance.mjs > "$OUT/mock-bob.log" 2>&1 &
+          MOCKB=$!
+          node -e 'const f=process.argv[1];const c=JSON.parse(require("fs").readFileSync(f,"utf8"));c.FEEDBACK_CENTRAL_URL="http://127.0.0.1:4011";require("fs").writeFileSync(f,JSON.stringify(c,null,2),{mode:0o600})' "$UD/config.json"
+          start_app 3 || exit 1
+          export FT_BASE_URL="http://127.0.0.1:$APPPORT"
+          FT_MOCK_URL=http://127.0.0.1:4011/public/v1 FT_EXPECT_CENTRAL_FEEDBACK=1 FT_SMOKE_OUT="$OUT/bob" \
+            npx playwright test -c desktop/smoke/playwright.config.mjs --grep @bob || { stop_app; kill "$MOCKB"; exit 1; }
+          stop_app; kill "$MOCK" "$MOCKB" 2>/dev/null
+          grep -c "UNHANDLED" "$OUT/mock-8vance.log" "$OUT/mock-bob.log" | grep -v ':0$' && { echo "mock saw unhandled routes"; exit 1; }
+          echo "SMOKE OK: start, server-in-app, first-run+login, match via mock, persistence after restart, ecosystem dry-run"
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true

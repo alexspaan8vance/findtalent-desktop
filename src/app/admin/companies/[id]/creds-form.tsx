@@ -12,6 +12,7 @@
  * companies; the admin picks one from the list (name + id) or types the id.
  */
 
+import { companyIdProblem } from '@/lib/eightvance/company-id-check';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -104,6 +105,7 @@ export function EditCredsForm({
           required
           className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
         />
+        {detected && <CompanyIdWarning companyId={companyIdInput} companies={detected.companies} />}
       </label>
       <label className="block">
         <span className="text-xs font-medium text-zinc-700">8vance client secret</span>
@@ -249,6 +251,33 @@ export function EditCredsForm({
  * id); the chosen company's sources first. No silent default — unless there is
  * exactly one unambiguous suggestion, the admin must pick.
  */
+/**
+ * Warn when the company ID (typed or stored) is not one the credentials can
+ * see in /company/, or that company exposes no sources — a typo like 32675
+ * vs 32575 otherwise only surfaces later as "Matchtaak mislukt".
+ */
+export function CompanyIdWarning({
+  companyId,
+  companies,
+}: {
+  companyId: string;
+  companies: DetectedCompany[];
+}): React.ReactElement | null {
+  const problem = companyIdProblem(companyId, companies);
+  if (!problem) return null;
+  return (
+    <p
+      role="alert"
+      data-testid="company-id-warning"
+      className="mt-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
+    >
+      {problem === 'not_found'
+        ? `Company ${companyId} not found at 8vance (niet gevonden bij 8vance): these credentials do not see it. Check for a typo and pick your company from the list above.`
+        : `Company ${companyId} has no sources at 8vance (geen sources): matching will fail. Pick the company that owns your talent source.`}
+    </p>
+  );
+}
+
 export function OwnSourcePicker({
   companies,
   companyId,

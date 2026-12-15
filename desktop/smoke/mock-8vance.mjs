@@ -39,17 +39,21 @@ const CLIENT_SECRET = process.env.MOCK_CLIENT_SECRET || 'mock-secret';
 const SCENARIO = process.env.MOCK_SCENARIO || 'default';
 const BOB = SCENARIO === 'bob';
 const CHILD_ID = 32576;
-const COMPANY_ID = BOB ? 32675 : 990001;
+const COMPANY_ID = BOB ? 32575 : 990001;
 // Own source slug (first non-feed slug → VanceClient.pickOwnSource / source-resolver).
 const OWN_SOURCE = BOB ? 'parent_ecosysteem' : 'mock_talent_pool';
 // A feed-looking slug, so the own-vs-feed split in pickOwnSource is exercised.
+// bob: the JobDigger feed slug, at parent level.
 const FEED_SOURCE = BOB ? 'OnlineVacaturesNL' : 'public_vacancies_mock';
 const EXTRA_SOURCES = BOB ? ['parent_drenthe', 'child_one_pool', 'child_two_pool', 'c_level', 'default'] : [];
+// Parent + 4 children (live ids, neutral names). A child is listed FIRST.
 const COMPANIES = BOB
   ? [
       { id: CHILD_ID, name: 'Child One BV', sources: ['c level executives'] },
       { id: COMPANY_ID, name: 'Parent Ecosystem BV', sources: [OWN_SOURCE, FEED_SOURCE, ...EXTRA_SOURCES] },
-      { id: 32700, name: 'Child Two BV', sources: ['child_two'] },
+      { id: 32577, name: 'Child Two BV', sources: ['child_two'] },
+      { id: 32755, name: 'Child Three BV', sources: [] },
+      { id: 34040, name: 'Child Four BV', sources: ['child_four'] },
     ]
   : null;
 // Oost-Groningen: 60-120 km from a Zwolle / Assen / Groningen vacancy.

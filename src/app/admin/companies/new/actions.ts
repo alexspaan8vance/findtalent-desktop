@@ -8,16 +8,23 @@ import { encrypt } from '@/lib/crypto';
 import { requireAdmin } from '@/lib/auth-helpers';
 import { getOrCreateUserOrg } from '@/lib/org';
 import { VanceClient, VanceAuthError, VanceError } from '@/lib/eightvance';
+import type { DetectedCompany } from '@/lib/eightvance/client';
+import { OWN_SOURCE_RE } from '@/lib/eightvance/own-source';
 
 /** Result of a credential validation / context-detection attempt. */
 export type DetectResult =
   | {
       ok: true;
-      /** Numeric company id, or null when the pool has zero talents. */
+      /**
+       * Company id when exactly ONE company is visible to the creds; null when
+       * none or several (ecosystem creds) — then the admin must choose.
+       */
       companyId: number | null;
-      /** Real 8vance source slugs (own pool + external feeds). */
+      /** Every visible company with its name (if known) and source slugs. */
+      companies: DetectedCompany[];
+      /** Sources of `companyId` (empty when ambiguous). */
       sources: string[];
-      /** Most-likely "own" source slug (first non-feed), or null. */
+      /** Own source only when unambiguous (one non-feed slug), else null. */
       suggestedOwnSource: string | null;
     }
   | { ok: false; error: string };
@@ -60,12 +67,13 @@ export async function detectVanceCredentialsAction(input: {
       clientSecret: parsed.data.eightvanceClientSecret,
       baseUrl: parsed.data.eightvanceBaseUrl,
     });
-    const { companyId, sources } = await client.detectContext();
+    const { companyId, companies, sources } = await client.detectContext();
     return {
       ok: true,
       companyId,
+      companies,
       sources,
-      suggestedOwnSource: VanceClient.pickOwnSource(sources),
+      suggestedOwnSource: companyId !== null ? VanceClient.suggestOwnSource(sources) : null,
     };
   } catch (err) {
     return { ok: false, error: describeVanceError(err) };
@@ -107,7 +115,8 @@ const createSchema = z.object({
   // own vs open-market split). Detected from 8vance; manual fallback allowed.
   ownSourceSlug: z
     .string()
-    .regex(/^[a-z0-9_]+$/)
+    .trim()
+    .regex(OWN_SOURCE_RE)
     .optional()
     .or(z.literal('').transform(() => undefined)),
   brandPrimaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#0f172a'),
@@ -154,7 +163,7 @@ export async function createTenantAction(
       eightvanceClientSecret: '8vance client secret is required.',
       eightvanceCompanyId: 'Company ID must be a positive number.',
       eightvanceBaseUrl: '8vance API base URL must be a valid URL, or left blank for PROD.',
-      ownSourceSlug: 'Own source slug must be lowercase letters, numbers and underscores.',
+      ownSourceSlug: 'Own source: pick one from the list (letters, numbers, spaces, - _ . only).',
       brandPrimaryColor: 'Brand color must be a hex value like #0f172a.',
     };
     return {
@@ -167,23 +176,21 @@ export async function createTenantAction(
   // SERVER-SIDE GATE: re-authenticate + re-detect with the submitted creds.
   // A direct POST that skipped the client-side "Test credentials" step is
   // rejected here.
-  let detectedCompanyId: number | null = null;
   try {
     const client = VanceClient.forDetection({
       clientId: data.eightvanceClientId.trim(),
       clientSecret: data.eightvanceClientSecret,
       baseUrl: data.eightvanceBaseUrl,
     });
-    const detected = await client.detectContext();
-    detectedCompanyId = detected.companyId;
+    await client.detectContext();
   } catch (err) {
     return { ok: false, error: describeVanceError(err) };
   }
 
-  // Prefer the freshly-detected company id; fall back to the submitted value
-  // only when the pool has zero talents (detection can't derive it). The
-  // submitted value is required by the schema so there is always a number.
-  const companyId = detectedCompanyId ?? data.eightvanceCompanyId;
+  // The admin's choice wins (picked from the detected list, or typed by hand).
+  // Detection used to override it with the FIRST visible company, which for
+  // ecosystem creds is often a child company (ALS-227).
+  const companyId = data.eightvanceCompanyId;
 
   // Claim the pool's intake org for the operator who creates it, so public
   // /apply applicants route here and the pool is owned from the start (the
@@ -215,7 +222,7 @@ export async function createTenantAction(
       payloadJson: {
         slug: tenant.slug,
         name: tenant.name,
-        companyIdDetected: detectedCompanyId !== null,
+        companyId: tenant.eightvanceCompanyId,
       },
     },
   });

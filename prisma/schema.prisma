@@ -249,6 +249,9 @@ model ProjectPool {
   // project never spins "Matching…" forever. Null on legacy rows (treated as
   // stale by the sweep).
   matchStartedAt   DateTime?
+  // Why the last match FAILED, as a short code (see lib/match/failure-reason.ts),
+  // so the shortlist names the real cause instead of a generic "failed".
+  failureReason    String?
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -754,8 +757,14 @@ model Feedback {
   screenshot    String? // optional data-URL screenshot (may be large; nullable)
   delivered     Boolean  @default(false)
   deliveryError String?
+  // Set on rows received from a desktop install via POST /api/feedback/ingest:
+  // source = "desktop", externalId = the row id on that install (makes retries
+  // idempotent). Null for feedback given directly in this deploy.
+  source        String?
+  externalId    String?
   createdAt     DateTime @default(now())
 
+  @@unique([source, externalId])
   @@index([createdAt])
   @@index([userId])
 }

@@ -5,6 +5,8 @@
 #   desktop/smoke/run-local.sh
 #
 # Env overrides: FT_PORT (3490), MOCK_PORT (4010), KEEP_TMP=1 (keep temp dir).
+# RUN_BOB=1: realistic ecosystem dry-run instead (MOCK_SCENARIO=bob, @bob spec,
+# feedback forwarded to the mock acting as the central web instance).
 # Steps: mock → fresh DB from desktop/template.db → first-run admin bootstrap →
 # server → @phase1 → restart server (same DB + keys) → @phase2 → cleanup.
 set -euo pipefail
@@ -79,7 +81,7 @@ fi
 
 # --- 1. mock ------------------------------------------------------------------
 log "starting mock-8vance on :$MOCK_PORT"
-PORT="$MOCK_PORT" node "$ROOT/desktop/smoke/mock-8vance.mjs" >"$TMP/mock.log" 2>&1 &
+MOCK_SCENARIO="$([ "${RUN_BOB:-0}" = 1 ] && echo bob || echo default)" PORT="$MOCK_PORT" node "$ROOT/desktop/smoke/mock-8vance.mjs" >"$TMP/mock.log" 2>&1 &
 MOCK_PID=$!
 wait_http "http://127.0.0.1:$MOCK_PORT/__mock/health" 15
 
@@ -124,6 +126,17 @@ stop_server() {
 
 PW="$ROOT/node_modules/.bin/playwright"
 CFG="$ROOT/desktop/smoke/playwright.config.mjs"
+
+if [ "${RUN_BOB:-0}" = 1 ]; then
+  export FINDTALENT_DESKTOP=1 FEEDBACK_CENTRAL_URL="http://127.0.0.1:$MOCK_PORT" FT_EXPECT_CENTRAL_FEEDBACK=1
+  start_server bob
+  log "bob dry-run"
+  FT_SMOKE_OUT="$OUT/bob" "$PW" test -c "$CFG" --grep @bob
+  log "mock request summary:"
+  curl -fsS "http://127.0.0.1:$MOCK_PORT/__mock/stats"; echo
+  log "PASS (bob dry-run) — screenshots in $OUT/bob"
+  exit 0
+fi
 
 # --- 4. phase 1 ---------------------------------------------------------------------
 start_server 1

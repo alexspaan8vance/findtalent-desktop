@@ -14,6 +14,7 @@
  * to the wizard.
  */
 
+import { classifyPoolFailure } from "@/lib/match/failure-reason";
 import type {
   JobSkillInput,
   JobCreatePayload,
@@ -377,6 +378,7 @@ export async function syncProjectToVance(
         data: {
           eightvanceTaskId: taskId,
           status: "MATCHING",
+          failureReason: null,
           // Stamp the match-start so a wedged pool (async task never completes /
           // executor dies) can be swept back to a settled state. See
           // sweepStaleProjectPools.
@@ -416,7 +418,9 @@ export async function syncProjectToVance(
       await prisma.projectPool
         .update({
           where: { id: pool.id },
-          data: { status: preserved ? "READY" : "FAILED" },
+          data: preserved
+            ? { status: "READY" }
+            : { status: "FAILED", failureReason: classifyPoolFailure(err) },
         })
         .catch(() => {});
       outcomes.push({

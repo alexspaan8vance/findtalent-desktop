@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { prisma } from '@/lib/db';
 import { requireUser } from '@/lib/auth-helpers';
-import { forwardFeedback } from '@/lib/feedback';
+import { deliverRow, feedbackMode, flushUndeliveredFeedback } from '@/lib/feedback';
 import { csrfCheck } from '@/lib/csrf';
 import { consumeCvRate, cvRateKey } from '@/lib/candidate/cv-ratelimit';
 
@@ -71,27 +71,20 @@ export async function POST(req: Request) {
     },
   });
 
-  // Best-effort forward to us; record the outcome, never fail the request.
-  const { delivered, error } = await forwardFeedback({
-    id: row.id,
-    category: row.category,
-    message: row.message,
-    pageUrl: row.pageUrl,
-    appVersion: row.appVersion,
-    userAgent: row.userAgent,
-    userEmail: row.userEmail,
-    targetText: row.targetText,
-    targetHref: row.targetHref,
-    targetSelector: row.targetSelector,
-    screenshot: row.screenshot,
-    createdAt: row.createdAt.toISOString(),
-  });
-  if (delivered || error) {
-    await prisma.feedback.update({
-      where: { id: row.id },
-      data: { delivered, deliveryError: delivered ? null : (error ?? null) },
-    });
-  }
+  // Best-effort forward (central web instance and/or webhook); the outcome is
+  // recorded on the row, never fails the request. Undelivered rows stay queued.
+  const mode = feedbackMode();
+  const { delivered } = mode === 'local' ? { delivered: false } : await deliverRow(row);
+  console.info(`[feedback] stored id=${row.id} category=${row.category} mode=${mode} delivered=${delivered}`);
+  // Opportunistically retry older queued rows (e.g. given while offline).
+  if (delivered) void flushUndeliveredFeedback({ excludeId: row.id }).catch(() => {});
 
-  return NextResponse.json({ ok: true, id: row.id, delivered });
+  // received = it reached a place we read: this server (web deploy), or the
+  // central instance (desktop). queued = desktop could not reach it yet.
+  // A desktop install WITHOUT a central URL keeps feedback on this computer:
+  // that is neither received nor queued — say so instead of "Ontvangen".
+  const isDesktop = process.env.FINDTALENT_DESKTOP === '1';
+  const received = mode === 'central' ? delivered : !isDesktop;
+  const queued = mode === 'central' && !delivered;
+  return NextResponse.json({ ok: true, id: row.id, delivered, received, queued, mode });
 }

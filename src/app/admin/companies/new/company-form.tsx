@@ -12,6 +12,9 @@
 
 import { useState, useTransition } from 'react';
 
+import type { DetectedCompany } from '@/lib/eightvance/client';
+import { CompanyIdWarning, OwnSourcePicker } from '../[id]/creds-form';
+
 import {
   createTenantAction,
   detectVanceCredentialsAction,
@@ -21,8 +24,7 @@ import {
 const DEFAULT_BASE_URL = 'https://app.8vance.com/public/v1';
 
 type Detected = {
-  companyId: number | null;
-  sources: string[];
+  companies: DetectedCompany[];
   suggestedOwnSource: string | null;
 };
 
@@ -36,7 +38,8 @@ export function NewCompanyForm(): React.ReactElement {
   const [detectError, setDetectError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [detected, setDetected] = useState<Detected | null>(null);
-  // Manual company-id fallback only used when detection found zero talents.
+  // Company id: prefilled only when exactly one company is visible; otherwise
+  // the admin picks from the list or types it (ALS-227).
   const [manualCompanyId, setManualCompanyId] = useState('');
   const [ownSource, setOwnSource] = useState('');
   const [manualOwnSource, setManualOwnSource] = useState('');
@@ -62,11 +65,7 @@ export function NewCompanyForm(): React.ReactElement {
         setDetectError(res.error);
         return;
       }
-      setDetected({
-        companyId: res.companyId,
-        sources: res.sources,
-        suggestedOwnSource: res.suggestedOwnSource,
-      });
+      setDetected({ companies: res.companies, suggestedOwnSource: res.suggestedOwnSource });
       setManualCompanyId(res.companyId !== null ? String(res.companyId) : '');
       setOwnSource(res.suggestedOwnSource ?? '');
       setManualOwnSource('');
@@ -81,14 +80,9 @@ export function NewCompanyForm(): React.ReactElement {
       return;
     }
     const fd = new FormData(e.currentTarget);
-    // The company id + own-source come from detected state, not raw inputs,
-    // so set them explicitly (the company id field is read-only / hidden).
-    const resolvedCompanyId =
-      detected.companyId !== null ? String(detected.companyId) : manualCompanyId.trim();
-    fd.set('eightvanceCompanyId', resolvedCompanyId);
-    const resolvedOwnSource =
-      detected.sources.length > 0 ? ownSource : manualOwnSource.trim();
-    fd.set('ownSourceSlug', resolvedOwnSource);
+    // Company id + own source are the admin's explicit choice.
+    fd.set('eightvanceCompanyId', manualCompanyId.trim());
+    fd.set('ownSourceSlug', hasSourceOptions ? ownSource : manualOwnSource.trim());
 
     startCreate(async () => {
       const res = await createTenantAction(fd);
@@ -100,12 +94,13 @@ export function NewCompanyForm(): React.ReactElement {
 
   const credsReady =
     clientId.trim().length > 0 && clientSecret.length > 0;
-  const noTalents = detected !== null && detected.sources.length === 0;
-  const needsManualCompanyId = detected !== null && detected.companyId === null;
+  const hasSourceOptions =
+    detected !== null && detected.companies.some((c) => c.sources.length > 0);
   const canCreate =
     detected !== null &&
     !creating &&
-    (!needsManualCompanyId || manualCompanyId.trim().length > 0);
+    /^[0-9]+$/.test(manualCompanyId.trim()) &&
+    (!hasSourceOptions || ownSource.trim().length > 0);
 
   return (
     <form
@@ -206,58 +201,84 @@ export function NewCompanyForm(): React.ReactElement {
         {detected && (
           <div className="mt-3 space-y-3 text-sm">
             <p className="rounded-md bg-emerald-50 px-3 py-2 text-emerald-700">
-              Credentials valid.
-              {detected.companyId !== null
-                ? ` Detected company ID ${detected.companyId}.`
-                : ' No talents in this pool yet — enter the company ID manually below.'}
+              Credentials valid. Found {detected.companies.length} compan
+              {detected.companies.length === 1 ? 'y' : 'ies'}.
             </p>
-
-            {needsManualCompanyId && (
-              <label className="block">
-                <span className="text-xs font-medium text-zinc-700">
-                  8vance company ID
-                </span>
-                <span className="ml-2 text-xs text-zinc-500">
-                  Numeric — required (pool has no talents to auto-detect from)
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={manualCompanyId}
-                  onChange={(e) => setManualCompanyId(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 text-sm"
-                />
-              </label>
+            {detected.companies.length > 1 && (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-amber-800">
+                These credentials see several companies (an ecosystem). Pick YOUR company — the
+                first one is not necessarily yours.
+              </p>
+            )}
+            {detected.companies.length > 0 && (
+              <table className="w-full text-left text-xs" data-testid="detected-companies">
+                <thead className="text-zinc-500">
+                  <tr>
+                    <th className="py-1 font-medium">Company</th>
+                    <th className="py-1 font-medium">ID</th>
+                    <th className="py-1 font-medium">Sources</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {detected.companies.map((c) => (
+                    <tr key={c.id} className="border-t border-zinc-100 align-top">
+                      <td className="py-1 pr-2">{c.name ?? '(name unknown)'}</td>
+                      <td className="py-1 pr-2 font-mono">{c.id}</td>
+                      <td className="py-1 pr-2 font-mono">{c.sources.join(', ') || '—'}</td>
+                      <td className="py-1 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setManualCompanyId(String(c.id))}
+                          className="rounded border border-zinc-300 px-2 py-0.5 hover:bg-zinc-50"
+                        >
+                          {manualCompanyId === String(c.id) ? 'Selected' : 'Use'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
 
             <label className="block">
-              <span className="text-xs font-medium text-zinc-700">Own source</span>
+              <span className="text-xs font-medium text-zinc-700">8vance company ID</span>
               <span className="ml-2 text-xs text-zinc-500">
-                The 8vance source slug for this pool&apos;s own talents/jobs
+                Your own company — pick from the list or type it
               </span>
-              {noTalents ? (
+              <input
+                name="eightvanceCompanyIdInput"
+                inputMode="numeric"
+                pattern="[0-9]+"
+                value={manualCompanyId}
+                onChange={(e) => setManualCompanyId(e.target.value.replace(/[^0-9]/g, ''))}
+                className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
+              />
+              <CompanyIdWarning companyId={manualCompanyId} companies={detected.companies} />
+            </label>
+
+            {hasSourceOptions ? (
+              <OwnSourcePicker
+                companies={detected.companies}
+                companyId={manualCompanyId}
+                value={ownSource}
+                onChange={setOwnSource}
+                suggested={detected.suggestedOwnSource}
+              />
+            ) : (
+              <label className="block">
+                <span className="text-xs font-medium text-zinc-700">Own source</span>
+                <span className="ml-2 text-xs text-zinc-500">
+                  No sources detected — enter the 8vance source of this pool (optional)
+                </span>
                 <input
                   value={manualOwnSource}
                   onChange={(e) => setManualOwnSource(e.target.value)}
-                  pattern="[a-z0-9_]+"
                   placeholder="e.g. instituut_voor_twijfelachtig_advies"
                   className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
                 />
-              ) : (
-                <select
-                  value={ownSource}
-                  onChange={(e) => setOwnSource(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
-                >
-                  {detected.sources.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                      {s === detected.suggestedOwnSource ? '  (suggested)' : ''}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
+              </label>
+            )}
           </div>
         )}
       </div>

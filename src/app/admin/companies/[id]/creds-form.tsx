@@ -3,13 +3,16 @@
 /**
  * Edit-pool credentials form. Lets an admin rotate the client id/secret and,
  * via "Test / re-detect", validate the (possibly new) credentials and re-detect
- * the company id + source slugs — e.g. after the pool's creds changed. Leaving
- * the secret blank keeps the existing one; re-detected company id / own source
- * are only sent when the admin explicitly re-detects, so a branding-only edit
- * never wipes a working pool. Server-side the action re-authenticates a rotated
+ * the companies + source slugs the creds can see. Leaving the secret blank
+ * keeps the existing one. Server-side the action re-authenticates a rotated
  * secret before persisting.
+ *
+ * ALS-227: the company ID is an editable field and detection NEVER changes it
+ * (or the own source) by itself. Ecosystem creds see a parent plus child
+ * companies; the admin picks one from the list (name + id) or types the id.
  */
 
+import { companyIdProblem } from '@/lib/eightvance/company-id-check';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -17,10 +20,10 @@ import { updateTenantCredsAction } from './actions';
 // The detect ACTION + its TYPE come straight from the source module: a
 // 'use server' file can't re-export them (re-export breaks the module).
 import { detectVanceCredentialsAction, type DetectResult } from '../new/actions';
+import type { DetectedCompany } from '@/lib/eightvance/client';
 
 type Detected = {
-  companyId: number | null;
-  sources: string[];
+  companies: DetectedCompany[];
   suggestedOwnSource: string | null;
 };
 
@@ -45,6 +48,7 @@ export function EditCredsForm({
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [detected, setDetected] = useState<Detected | null>(null);
   const [ownSource, setOwnSource] = useState(ownSourceSlug ?? '');
+  const [companyIdInput, setCompanyIdInput] = useState(String(currentCompanyId));
 
   function onDetect(): void {
     setDetectError(null);
@@ -61,12 +65,8 @@ export function EditCredsForm({
         setDetectError(res.error);
         return;
       }
-      setDetected({
-        companyId: res.companyId,
-        sources: res.sources,
-        suggestedOwnSource: res.suggestedOwnSource,
-      });
-      if (res.suggestedOwnSource) setOwnSource(res.suggestedOwnSource);
+      // Show what was found; change nothing until the admin picks.
+      setDetected({ companies: res.companies, suggestedOwnSource: res.suggestedOwnSource });
     });
   }
 
@@ -75,14 +75,13 @@ export function EditCredsForm({
     setSaveMsg(null);
     const fd = new FormData(e.currentTarget);
     fd.set('id', tenantId);
-    // Only push re-detected values when a fresh detection happened this session.
-    if (detected) {
-      if (detected.companyId !== null) {
-        fd.set('eightvanceCompanyId', String(detected.companyId));
-      }
-      const resolvedOwn = detected.sources.length > 0 ? ownSource : ownSource.trim();
-      if (resolvedOwn) fd.set('ownSourceSlug', resolvedOwn);
-    }
+    // Only send what the admin actually changed.
+    const typedId = companyIdInput.trim();
+    if (typedId && typedId !== String(currentCompanyId)) fd.set('eightvanceCompanyId', typedId);
+    else fd.delete('eightvanceCompanyId');
+    const own = ownSource.trim();
+    if (own && own !== (ownSourceSlug ?? '')) fd.set('ownSourceSlug', own);
+    else fd.delete('ownSourceSlug');
     startSave(async () => {
       const res = await updateTenantCredsAction(fd);
       if (res.ok) {
@@ -106,6 +105,7 @@ export function EditCredsForm({
           required
           className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
         />
+        {detected && <CompanyIdWarning companyId={companyIdInput} companies={detected.companies} />}
       </label>
       <label className="block">
         <span className="text-xs font-medium text-zinc-700">8vance client secret</span>
@@ -119,6 +119,22 @@ export function EditCredsForm({
           autoComplete="new-password"
           value={secret}
           onChange={(e) => setSecret(e.target.value)}
+          className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
+        />
+      </label>
+
+      <label className="block">
+        <span className="text-xs font-medium text-zinc-700">8vance company ID</span>
+        <span className="ml-2 text-xs text-zinc-500">
+          Your own company in 8vance. Detection never changes this by itself.
+        </span>
+        <input
+          name="eightvanceCompanyId"
+          inputMode="numeric"
+          pattern="[0-9]+"
+          value={companyIdInput}
+          onChange={(e) => setCompanyIdInput(e.target.value.replace(/[^0-9]/g, ''))}
+          required
           className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-sm"
         />
       </label>
@@ -153,28 +169,53 @@ export function EditCredsForm({
         {detected && (
           <div className="mt-2 space-y-2 text-xs">
             <p className="rounded-md bg-emerald-50 px-3 py-2 text-emerald-700">
-              Credentials valid.
-              {detected.companyId !== null
-                ? ` Detected company ID ${detected.companyId} (will be applied on Save).`
-                : ' No talents found — company ID left unchanged.'}
+              Credentials valid. Found {detected.companies.length} compan
+              {detected.companies.length === 1 ? 'y' : 'ies'}. Nothing is changed until you pick
+              below and save.
             </p>
-            {detected.sources.length > 0 && (
-              <label className="block">
-                <span className="font-medium text-zinc-700">Own source</span>
-                <select
-                  value={ownSource}
-                  onChange={(e) => setOwnSource(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-xs"
-                >
-                  {detected.sources.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                      {s === detected.suggestedOwnSource ? '  (suggested)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {detected.companies.length > 1 && (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-amber-800">
+                These credentials see several companies (an ecosystem). Pick YOUR company — the
+                first one is not necessarily yours.
+              </p>
             )}
+            {detected.companies.length > 0 && (
+              <table className="w-full text-left" data-testid="detected-companies">
+                <thead className="text-zinc-500">
+                  <tr>
+                    <th className="py-1 font-medium">Company</th>
+                    <th className="py-1 font-medium">ID</th>
+                    <th className="py-1 font-medium">Sources</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {detected.companies.map((c) => (
+                    <tr key={c.id} className="border-t border-zinc-100 align-top">
+                      <td className="py-1 pr-2">{c.name ?? '(name unknown)'}</td>
+                      <td className="py-1 pr-2 font-mono">{c.id}</td>
+                      <td className="py-1 pr-2 font-mono">{c.sources.join(', ') || '—'}</td>
+                      <td className="py-1 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setCompanyIdInput(String(c.id))}
+                          className="rounded border border-zinc-300 px-2 py-0.5 hover:bg-zinc-50"
+                        >
+                          {companyIdInput === String(c.id) ? 'Selected' : 'Use'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <OwnSourcePicker
+              companies={detected.companies}
+              companyId={companyIdInput}
+              value={ownSource}
+              onChange={setOwnSource}
+              suggested={detected.suggestedOwnSource}
+            />
           </div>
         )}
       </div>
@@ -202,5 +243,79 @@ export function EditCredsForm({
         {saving ? 'Saving…' : 'Save credentials'}
       </button>
     </form>
+  );
+}
+
+/**
+ * Own-source choice: every detected source, labelled with its company (name +
+ * id); the chosen company's sources first. No silent default — unless there is
+ * exactly one unambiguous suggestion, the admin must pick.
+ */
+/**
+ * Warn when the company ID (typed or stored) is not one the credentials can
+ * see in /company/, or that company exposes no sources — a typo like 32675
+ * vs 32575 otherwise only surfaces later as "Matchtaak mislukt".
+ */
+export function CompanyIdWarning({
+  companyId,
+  companies,
+}: {
+  companyId: string;
+  companies: DetectedCompany[];
+}): React.ReactElement | null {
+  const problem = companyIdProblem(companyId, companies);
+  if (!problem) return null;
+  return (
+    <p
+      role="alert"
+      data-testid="company-id-warning"
+      className="mt-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
+    >
+      {problem === 'not_found'
+        ? `Company ${companyId} not found at 8vance (niet gevonden bij 8vance): these credentials do not see it. Check for a typo and pick your company from the list above.`
+        : `Company ${companyId} has no sources at 8vance (geen sources): matching will fail. Pick the company that owns your talent source.`}
+    </p>
+  );
+}
+
+export function OwnSourcePicker({
+  companies,
+  companyId,
+  value,
+  onChange,
+  suggested,
+}: {
+  companies: DetectedCompany[];
+  companyId: string;
+  value: string;
+  onChange: (v: string) => void;
+  suggested: string | null;
+}): React.ReactElement | null {
+  const options = companies
+    .slice()
+    .sort((a, b) => Number(String(b.id) === companyId) - Number(String(a.id) === companyId))
+    .flatMap((c) => c.sources.map((s) => ({ s, c })));
+  if (options.length === 0) return null;
+  const known = options.some((o) => o.s === value);
+  return (
+    <label className="block">
+      <span className="font-medium text-zinc-700">Own source</span>
+      <select
+        name="ownSourcePick"
+        value={known ? value : ''}
+        onChange={(e) => onChange(e.target.value)}
+        className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2 font-mono text-xs"
+      >
+        <option value="">
+          {value && !known ? `— keep current (${value}) —` : '— choose the source of YOUR company —'}
+        </option>
+        {options.map(({ s, c }) => (
+          <option key={`${c.id}:${s}`} value={s}>
+            {s} — {c.name ?? 'company'} ({c.id}){c.defaultSource === s ? ' (default)' : ''}{String(c.id) === companyId ? ' ✓' : ''}
+            {s === suggested ? '  (suggested)' : ''}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

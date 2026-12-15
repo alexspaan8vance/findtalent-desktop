@@ -271,7 +271,18 @@ route('GET', /^\/company\/$/, '/company/', async ({ url }) =>
 route('GET', /^\/company\/(\d+)\/sources\/$/, '/company/{id}/sources/', async ({ m }) => {
   if (COMPANIES) {
     const c = COMPANIES.find((x) => x.id === Number(m[1]));
-    return c ? [200, c.sources.map((name) => ({ name }))] : [404, { detail: 'Not found.' }];
+    // Live 8vance shape: link rows with a nested source + is_default.
+    return c
+      ? [
+          200,
+          c.sources.map((name, i) => ({
+            id: 1000 + i,
+            source: { id: 700 + i, name, display_name: name, accepted_types: name === FEED_SOURCE ? ['job'] : ['talent', 'job'] },
+            company: c.id,
+            is_default: c.id === COMPANY_ID && name === OWN_SOURCE,
+          })),
+        ]
+      : [404, { detail: 'Not found.' }];
   }
   if (Number(m[1]) !== COMPANY_ID) return [404, { detail: 'Not found.' }];
   return [200, [{ name: OWN_SOURCE }, { name: FEED_SOURCE }]];

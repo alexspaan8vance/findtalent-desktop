@@ -311,7 +311,7 @@ export function OwnSourcePicker({
         </option>
         {options.map(({ s, c }) => (
           <option key={`${c.id}:${s}`} value={s}>
-            {s} — {c.name ?? 'company'} ({c.id}){String(c.id) === companyId ? ' ✓' : ''}
+            {s} — {c.name ?? 'company'} ({c.id}){c.defaultSource === s ? ' (default)' : ''}{String(c.id) === companyId ? ' ✓' : ''}
             {s === suggested ? '  (suggested)' : ''}
           </option>
         ))}

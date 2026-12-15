@@ -3,6 +3,7 @@
  * Extracted verbatim from `client.ts` (behaviour-preserving split).
  */
 
+import { parseSourceRows } from "../source-rows";
 import { VanceError } from "../errors";
 import { isRecord } from "../util";
 import { reportError } from "../../observability/report";
@@ -777,12 +778,7 @@ export function buildTalent(self: VanceClientInternals) {
         : isRecord(payload) && Array.isArray(payload.results)
           ? payload.results
           : [];
-      const out: string[] = [];
-      for (const r of rows) {
-        if (typeof r === "string") out.push(r);
-        else if (isRecord(r) && typeof r.name === "string") out.push(r.name);
-      }
-      return out;
+      return parseSourceRows(rows).map((r) => r.slug);
     },
 
     /**

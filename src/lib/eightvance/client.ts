@@ -44,6 +44,7 @@ import {
 import { acquire, penalize } from "./ratelimit";
 import type { TalentProfile } from "./types";
 import { isRecord, sleep } from "./util";
+import { parseSourceRows } from "./source-rows";
 import { reportError } from "../observability/report";
 import {
   BACKOFF_BASE_MS,
@@ -88,7 +89,10 @@ const DETECT_TALENT_SAMPLE = 50;
 export interface DetectedCompany {
   id: number;
   name: string | null;
+  /** Talent-holding source slugs (default first); job-only feeds excluded. */
   sources: string[];
+  /** The source 8vance marks as this company's default, if any. */
+  defaultSource?: string | null;
 }
 
 export interface DetectedContext {
@@ -259,24 +263,19 @@ export class VanceClient {
     const companies: DetectedCompany[] = [];
     for (const c of [...byId.values()].slice(0, DETECT_MAX_COMPANIES)) {
       let sources: string[] = [];
+      let defaultSource: string | null = null;
       try {
         const payload = await this.request<unknown>(`/company/${c.id}/sources/`, {
           endpointKey: "/company/{id}/sources/",
         });
-        const rows = Array.isArray(payload)
-          ? payload
-          : isRecord(payload) && Array.isArray(payload.results)
-            ? payload.results
-            : [];
-        for (const r of rows) {
-          if (typeof r === "string") sources.push(r);
-          else if (isRecord(r) && typeof r.name === "string") sources.push(r.name);
-        }
+        const rows = parseSourceRows(payload).filter((r) => r.holdsTalents);
+        defaultSource = rows.find((r) => r.isDefault)?.slug ?? null;
+        // Default first, then 8vance's order.
+        sources = [...rows.filter((r) => r.isDefault), ...rows.filter((r) => !r.isDefault)].map((r) => r.slug);
       } catch {
         // sources unavailable for this company
       }
-      sources = [...new Set(sources.map((x) => x.trim()).filter(Boolean))];
-      companies.push({ ...c, sources });
+      companies.push({ ...c, sources, defaultSource });
     }
 
     // Unambiguous only when exactly one company is visible.

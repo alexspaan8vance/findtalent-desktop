@@ -158,7 +158,7 @@ test('@bob ecosystem: detect → company → source → vacancy → match → sh
   expect(findings.companyIdAfterDetect, 'ambiguous: no company picked for the admin').toBe('');
   const create = page.getByRole('button', { name: /create company/i });
   await expect(create).toBeDisabled();
-  await snap(page, 'detect-3-companies');
+  await snap(page, 'detect-5-companies');
 
   // --- 2a. A typed id the creds cannot see → explicit warning ----------------
   await companyInput.fill(TYPO_ID);
@@ -180,8 +180,12 @@ test('@bob ecosystem: detect → company → source → vacancy → match → sh
   const picker = page.locator('select').filter({ has: page.locator(`option[value="${OWN_SOURCE}"]`) });
   await expect(picker).toBeVisible();
   findings.sourceOptions = await picker.locator('option').allTextContents();
-  // The 7 parent sources are listed and attributed to the chosen company.
-  expect(findings.sourceOptions.filter((o) => o.includes(`(${PARENT_ID})`)).length).toBe(7);
+  // The parent's talent sources are listed (the job-only JobDigger feed is
+  // not an own-source option), default first and marked.
+  const parentOpts = findings.sourceOptions.filter((o) => o.includes(`(${PARENT_ID})`));
+  expect(parentOpts.length).toBe(6);
+  expect(parentOpts.some((o) => o.startsWith('OnlineVacaturesNL'))).toBe(false);
+  expect(parentOpts[0]).toMatch(new RegExp(`^${OWN_SOURCE} .*\\(default\\)`));
 
   // --- 3. Choose the own source → create -------------------------------------
   await picker.selectOption(OWN_SOURCE);

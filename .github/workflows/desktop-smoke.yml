@@ -164,3 +164,37 @@ jobs:
           name: desktop-smoke-logs
           path: smoke-out/
           retention-days: 7
+
+  # Windows: build-only check (no runtime smoke). Guards the release.yml Windows
+  # job, which broke when npm stopped running install scripts (no prisma generate).
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: file:./prisma/build.db
+      ENCRYPTION_KEY: ZGVza3RvcC1jaS1kdW1teS1rZXktMzItYnl0ZXMhISE=
+      AUTH_SECRET: desktop-ci-dummy-auth-secret-not-a-real-value
+      NEXTAUTH_URL: http://127.0.0.1:3000
+      STRIPE_SECRET_KEY: sk_test_placeholder
+      STRIPE_WEBHOOK_SECRET: whsec_placeholder
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install deps
+        run: npm install --no-audit --no-fund
+      - name: Build app (no publish)
+        run: npm run desktop:build -- --win --publish never
+      - name: Check installer + payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls dist-desktop/*.exe
+          R=dist-desktop/win-unpacked/resources/app
+          for f in .next/standalone/server.js desktop/template.db scripts/desktop-bootstrap.js node_modules/prisma/build/index.js; do
+            test -e "$R/$f" && echo "ok  $f" || { echo "MISSING $f"; exit 1; }
+          done
+          ls "$R/.next/standalone/node_modules/.prisma/client" | grep -i query_engine

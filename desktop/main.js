@@ -50,6 +50,25 @@ const SCHEMA_ENGINE_NAME = process.platform === 'win32'
     : 'schema-engine-debian-openssl-3.0.x';
 const SCHEMA_ENGINE = path.join(APP_ROOT, 'node_modules', '@prisma', 'engines', SCHEMA_ENGINE_NAME);
 
+/** Build-time settings written by scripts/write-build-info.js (not in git). */
+function readBuildInfo() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(__dirname, 'build-info.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Central web instance that receives in-app feedback (ALS-226). config.json
+ * wins (set it to "" to keep feedback local); otherwise the URL baked in at
+ * build time (FT_FEEDBACK_CENTRAL_URL in release.yml). Empty = local only.
+ */
+function feedbackCentralUrl(cfg) {
+  if (typeof cfg.FEEDBACK_CENTRAL_URL === 'string') return cfg.FEEDBACK_CENTRAL_URL;
+  return readBuildInfo().feedbackCentralUrl || '';
+}
+
 /** Load or create the local secrets/config file (never committed anywhere). */
 function loadConfig() {
   if (fs.existsSync(CONFIG_PATH)) {
@@ -120,6 +139,7 @@ function serverEnv(cfg, port) {
     BRAND_NAME: cfg.BRAND_NAME,
     APP_VERSION: app.getVersion(),
     FEEDBACK_WEBHOOK_URL: cfg.FEEDBACK_WEBHOOK_URL || '',
+    FEEDBACK_CENTRAL_URL: feedbackCentralUrl(cfg),
     // Candidate onboarding is opt-in upstream since findtalent be032a9 (off =
     // the Candidates menu disappears). The desktop app has always shipped it.
     CANDIDATE_INTAKE: 'true',
@@ -212,7 +232,23 @@ async function startServer() {
 
   const ok = await waitForHealth(port);
   if (!ok) throw new Error('server did not become healthy in time');
+  scheduleFeedbackFlush(port, cfg);
   return port;
+}
+
+/**
+ * Retry feedback that could not reach the central instance yet (offline):
+ * once at start, then every 10 minutes, via the local cron route.
+ */
+function scheduleFeedbackFlush(port, cfg) {
+  if (!feedbackCentralUrl(cfg) || !cfg.CRON_SECRET) return;
+  const flush = () =>
+    fetch(`http://127.0.0.1:${port}/api/cron/feedback-flush`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cfg.CRON_SECRET}` },
+    }).catch(() => {});
+  setTimeout(flush, 5_000).unref();
+  setInterval(flush, 10 * 60_000).unref();
 }
 
 function createWindow(port) {

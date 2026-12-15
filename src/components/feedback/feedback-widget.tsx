@@ -51,7 +51,8 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [category, setCategory] = useState<Category>('bug');
   const [message, setMessage] = useState('');
-  const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'queued' | 'error'>('idle');
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const highlightRef = useRef<HTMLElement | null>(null);
 
   const clearHighlight = () => {
@@ -130,14 +131,21 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
         }),
       });
       if (!res.ok) throw new Error(String(res.status));
-      setStatus('done');
+      // received = it reached us (web server, or the central instance from the
+      // desktop app); otherwise it is stored here and retried automatically.
+      const data = (await res.json().catch(() => ({}))) as { received?: boolean };
+      const received = data.received !== false;
+      setStatus(received ? 'done' : 'queued');
+      setErrorCode(null);
       setMessage('');
       setPicked(null);
       setTimeout(() => {
         setStatus('idle');
         setOpen(false);
-      }, 1800);
-    } catch {
+      }, received ? 2500 : 6000);
+    } catch (err) {
+      // Not saved anywhere: keep the text so the user can retry.
+      setErrorCode(err instanceof Error ? err.message : null);
       setStatus('error');
     }
   }, [category, message, picked, appVersion]);
@@ -242,11 +250,20 @@ export function FeedbackWidget({ appVersion }: { appVersion?: string }) {
           </button>
 
           {status === 'done' && (
-            <p className="mt-2 text-center text-xs text-green-600">Bedankt! Verstuurd. ✓</p>
+            <p role="status" className="mt-2 text-center text-xs text-green-600">
+              Ontvangen ✓ Bedankt voor je feedback!
+            </p>
+          )}
+          {status === 'queued' && (
+            <p role="status" className="mt-2 text-center text-xs text-amber-700">
+              Opgeslagen, maar nog niet verstuurd (geen verbinding?). We versturen het
+              automatisch zodra dat lukt.
+            </p>
           )}
           {status === 'error' && (
-            <p className="mt-2 text-center text-xs text-red-600">
-              Er ging iets mis — opgeslagen, we proberen &apos;t later opnieuw.
+            <p role="alert" className="mt-2 text-center text-xs text-red-600">
+              Versturen mislukt{errorCode ? ` (fout ${errorCode})` : ''}. Je tekst staat er
+              nog; probeer het opnieuw.
             </p>
           )}
           <p className="mt-2 text-[11px] text-zinc-400">
